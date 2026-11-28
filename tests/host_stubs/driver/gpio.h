@@ -1,4 +1,5 @@
 #pragma once
+int gpio_get_level(int gpio);
 #include <stdint.h>
 #include "esp_err.h"
 typedef int gpio_num_t;

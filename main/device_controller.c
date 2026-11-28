@@ -1,6 +1,7 @@
 #include "device_controller.h"
 
 #include <stdint.h>
+#include <string.h>
 #include "esp_log.h"
 #include "esp_system.h"
 #include "esp_timer.h"
@@ -16,17 +17,27 @@
 #include "security.h"
 #include "settings.h"
 #include "web_server.h"
+#include "time_sync.h"
+#include "sdkconfig.h"
+#include "admin_usb.h"
 
 #define PAIRING_CUE_REPEAT_MS 5000LL
 static const char *TAG = "controller";
 
 typedef enum { INPUT_SENSOR_1, INPUT_SENSOR_2, INPUT_SENSOR_3, INPUT_SENSOR_4,
                INPUT_BUTTON } input_type_t;
-typedef struct { input_type_t type; bool active; bool initial; } input_event_t;
+typedef struct { input_type_t type; bool active; bool initial;
+    uint64_t observed_ms,revision;int64_t utc;bool utc_valid,enabled;
+} input_event_t;
 
 static const keyvalet_hardware_profile_t *s_profile;
 static QueueHandle_t s_queue;
 static SemaphoreHandle_t s_lock;
+#ifdef CONFIG_KEYVALET_FOUNDATION
+static SemaphoreHandle_t s_transition_lock;
+static unsigned s_input_generation;
+static const input_event_t *s_observation;
+#endif
 static keyvalet_device_status_t s_status;
 static keyvalet_settings_t s_settings;
 static int64_t s_reminder_deadline[KEYVALET_LOCK_COUNT];
@@ -42,7 +53,17 @@ static int64_t now_ms(void) { return esp_timer_get_time() / 1000; }
 static void record_sensor_event(keyvalet_event_type_t type, uint16_t flags,
                                 keyvalet_sensor_id_t sensor)
 {
-    esp_err_t result = keyvalet_journal_append(type, flags, (uint32_t)sensor + 1U);
+    esp_err_t result;
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    int64_t utc=0;bool valid=keyvalet_time_get_utc(&utc);
+    result=keyvalet_journal_append_observed(type,flags,(uint32_t)sensor+1U,
+        s_observation?s_observation->observed_ms:(uint64_t)now_ms(),
+        s_observation?s_observation->utc:utc,s_observation?s_observation->utc_valid:valid,
+        s_observation?s_observation->revision:s_settings.revision);
+    if(result!=ESP_OK)keyvalet_journal_capture_lost(false);
+#else
+    result = keyvalet_journal_append(type, flags, (uint32_t)sensor + 1U);
+#endif
     if (result != ESP_OK) ESP_LOGE(TAG, "Unable to persist %s for sensor_%u: %s",
         keyvalet_event_type_name(type), (unsigned)sensor + 1U,
         esp_err_to_name(result));
@@ -50,16 +71,53 @@ static void record_sensor_event(keyvalet_event_type_t type, uint16_t flags,
 
 static void post(input_type_t type, bool active, bool initial)
 {
-    input_event_t event = {type, active, initial};
-    if (s_queue == NULL || xQueueSend(s_queue, &event, 0) != pdTRUE)
+    input_event_t event = {.type=type,.active=active,.initial=initial};
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    event.observed_ms=now_ms();event.utc_valid=keyvalet_time_get_utc(&event.utc);
+    event.revision=s_settings.revision;event.enabled=type==INPUT_BUTTON||s_settings.sensor_enabled[type];
+    if(!event.enabled)return;
+#endif
+    if (s_queue == NULL || xQueueSend(s_queue, &event, 0) != pdTRUE){
+#ifdef CONFIG_KEYVALET_FOUNDATION
+        keyvalet_journal_capture_lost(true);
+#endif
         ESP_LOGE(TAG, "Input event queue full; type=%d", type);
+    }
 }
 static void sensor_cb(keyvalet_sensor_id_t sensor, bool active, bool initial)
-{ post((input_type_t)(INPUT_SENSOR_1 + sensor), active, initial); }
-static void button_cb(bool active, bool initial) { post(INPUT_BUTTON, active, initial); }
+{
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    xSemaphoreTake(s_lock,portMAX_DELAY);
+#endif
+    post((input_type_t)(INPUT_SENSOR_1 + sensor), active, initial);
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    xSemaphoreGive(s_lock);
+#endif
+}
+static void button_cb(bool active, bool initial) {
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    xSemaphoreTake(s_lock,portMAX_DELAY);
+#endif
+    post(INPUT_BUTTON, active, initial);
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    xSemaphoreGive(s_lock);
+#endif
+}
+#ifdef CONFIG_KEYVALET_FOUNDATION
+static void sensor_observed(keyvalet_sensor_id_t sensor,bool active,bool initial,uint32_t generation){
+    if(sensor>=KEYVALET_SENSOR_COUNT)return;
+    xSemaphoreTake(s_lock,portMAX_DELAY);
+    if(generation==s_input_generation)post((input_type_t)sensor,active,initial);
+    else keyvalet_journal_capture_lost(true); /* Configuration raced physical sample. */
+    xSemaphoreGive(s_lock);
+}
+#endif
 static const keyvalet_input_callbacks_t CALLBACKS = {
     .sensor_state = sensor_cb,
     .button_state = button_cb,
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    .sensor_observed=sensor_observed,
+#endif
 };
 
 static keyvalet_alarm_output_t alarm_output_locked(void)
@@ -108,6 +166,9 @@ static void paired_sensor_state(keyvalet_lock_id_t lock, bool open, bool initial
     bool unexpected = false;
     bool alarm_requested = false;
     xSemaphoreTake(s_lock, portMAX_DELAY);
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    if(!s_settings.sensor_enabled[sensor]){xSemaphoreGive(s_lock);return;}
+#endif
     s_status.sensor_known[sensor] = true;
     s_status.sensor_open[sensor] = open;
     if (open) {
@@ -124,7 +185,7 @@ static void paired_sensor_state(keyvalet_lock_id_t lock, bool open, bool initial
             expected
                 ? s_operation_timeout_s[lock]
                 : s_settings.default_door_open_timeout_s;
-        s_reminder_deadline[lock] = !s_settings.lock_sensor_required[lock] ||
+        s_reminder_deadline[lock] = initial || !s_settings.lock_sensor_required[lock] ||
             reminder_s == 0 || unexpected ||
             !s_settings.sensor_monitoring_enabled[sensor] ? 0 : time_ms +
             (int64_t)reminder_s * 1000LL;
@@ -178,6 +239,9 @@ static void sensor_only_state(keyvalet_sensor_id_t sensor, bool open, bool initi
                               int64_t time_ms)
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    if(!s_settings.sensor_enabled[sensor]){xSemaphoreGive(s_lock);return;}
+#endif
     s_status.sensor_known[sensor] = true;
     s_status.sensor_open[sensor] = open;
     s_status.sensor_alarm_active[sensor] = open && !initial &&
@@ -255,10 +319,16 @@ static void button_state(bool pressed, bool initial, int64_t time_ms)
         xSemaphoreGive(s_lock); return;
     }
     bool paired_hold = s_pairing_hold, restart = s_restart_hold;
+    uint32_t held_ms=(uint32_t)(time_ms-s_button_pressed);
     bool alarm = alarm_active_locked();
     s_button_pressed = 0; s_pairing_hold = s_restart_hold = false;
     xSemaphoreGive(s_lock);
     if (initial) return;
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    keyvalet_admin_usb_button_release(held_ms);
+#else
+    (void)held_ms;
+#endif
     const keyvalet_button_action_t action = keyvalet_button_release_action(
         restart, alarm, paired_hold, keyvalet_security_pairing_active());
     if (action == KEYVALET_BUTTON_ACTION_RESTART) {
@@ -335,29 +405,56 @@ static void update_timers(int64_t time_ms)
         if (result == ESP_OK) { xSemaphoreTake(s_lock, portMAX_DELAY); s_next_alarm = time_ms + s_profile->alarm_repeat_ms; xSemaphoreGive(s_lock); }
     } else if (cue && !keyvalet_piezo_is_active()) (void)keyvalet_piezo_play_pairing_cue();
     if (pair) {
+#ifdef CONFIG_KEYVALET_FOUNDATION
+        if(keyvalet_admin_usb_physical_armed()){
+            (void)keyvalet_piezo_play_hold_indication();
+        }else
+#endif
+        {
         esp_err_t result = keyvalet_security_open_pairing_window();
         if (result == ESP_OK) s_next_pairing = 0;
         else ESP_LOGW(TAG, "Pairing window not opened: %s", esp_err_to_name(result));
+        }
     }
     if (restart && !keyvalet_piezo_is_active()) (void)keyvalet_piezo_play_hold_indication();
 }
 
+static void process_input(input_event_t event)
+{
+    int64_t time_ms = now_ms();
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    xSemaphoreTake(s_transition_lock,portMAX_DELAY);
+    s_observation=&event;time_ms=event.observed_ms;
+    if(event.type!=INPUT_BUTTON&&event.revision!=s_settings.revision){
+        if(event.enabled&&!event.initial)
+            record_sensor_event(event.active?KEYVALET_EVENT_SENSOR_OPEN:KEYVALET_EVENT_SENSOR_CLOSED,
+                KEYVALET_EVENT_FLAG_DELAYED_CONFIG_BOUNDARY,(keyvalet_sensor_id_t)event.type);
+    }else
+#endif
+    if (event.type == INPUT_SENSOR_1 || event.type == INPUT_SENSOR_2)
+        paired_sensor_state((keyvalet_lock_id_t)(event.type-INPUT_SENSOR_1),
+            event.active,event.initial,time_ms);
+    else if (event.type == INPUT_SENSOR_3 || event.type == INPUT_SENSOR_4)
+        sensor_only_state((keyvalet_sensor_id_t)(event.type-INPUT_SENSOR_1),
+            event.active,event.initial,time_ms);
+    else button_state(event.active,event.initial,time_ms);
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    s_observation=NULL;xSemaphoreGive(s_transition_lock);
+#endif
+}
 static void controller_task(void *context)
 {
     (void)context; input_event_t event;
     while (true) {
-        if (xQueueReceive(s_queue, &event, pdMS_TO_TICKS(25)) == pdTRUE) {
-            int64_t time_ms = now_ms();
-            if (event.type == INPUT_SENSOR_1 || event.type == INPUT_SENSOR_2)
-                paired_sensor_state(
-                    (keyvalet_lock_id_t)(event.type - INPUT_SENSOR_1),
-                    event.active, event.initial, time_ms);
-            else if (event.type == INPUT_SENSOR_3 || event.type == INPUT_SENSOR_4)
-                sensor_only_state((keyvalet_sensor_id_t)(event.type - INPUT_SENSOR_1),
-                                  event.active, event.initial, time_ms);
-            else button_state(event.active, event.initial, time_ms);
-        }
+        if (xQueueReceive(s_queue, &event, pdMS_TO_TICKS(25)) == pdTRUE)
+            process_input(event);
+#ifdef CONFIG_KEYVALET_FOUNDATION
+        xSemaphoreTake(s_transition_lock,portMAX_DELAY);
+#endif
         update_timers(now_ms());
+#ifdef CONFIG_KEYVALET_FOUNDATION
+        xSemaphoreGive(s_transition_lock);
+#endif
     }
 }
 
@@ -366,7 +463,15 @@ esp_err_t keyvalet_device_controller_start(const keyvalet_hardware_profile_t *pr
     if (!profile || s_profile || keyvalet_settings_get(&s_settings) != ESP_OK) return ESP_ERR_INVALID_STATE;
     s_queue = xQueueCreate(16, sizeof(input_event_t)); s_lock = xSemaphoreCreateMutex();
     if (!s_queue || !s_lock) return ESP_ERR_NO_MEM;
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    s_transition_lock=xSemaphoreCreateMutex();if(!s_transition_lock)return ESP_ERR_NO_MEM;
+    uint8_t mask=0;for(unsigned i=0;i<4;i++)if(s_settings.sensor_enabled[i])mask|=1U<<i;
+    s_input_generation=keyvalet_input_monitor_set_channels(mask);
+#endif
     s_profile = profile;
+    s_status.configuration_revision=s_settings.revision;
+    for(unsigned i=0;i<2;i++)s_status.lock_enabled[i]=s_settings.lock_enabled[i];
+    for(unsigned i=0;i<4;i++)s_status.sensor_enabled[i]=s_settings.sensor_enabled[i];
     for (size_t index = 0; index < KEYVALET_LOCK_COUNT; ++index)
         s_status.lock_sensor_required[index] = s_settings.lock_sensor_required[index];
     for (size_t index = 0; index < KEYVALET_SENSOR_COUNT; ++index)
@@ -381,11 +486,27 @@ esp_err_t keyvalet_device_status_get(keyvalet_device_status_t *status)
     if (!status || !s_lock) return ESP_ERR_INVALID_STATE;
     xSemaphoreTake(s_lock, portMAX_DELAY); *status = s_status; xSemaphoreGive(s_lock); return ESP_OK;
 }
-esp_err_t keyvalet_device_controller_apply_settings(void)
+static void apply_settings_locked(keyvalet_settings_t settings)
 {
-    keyvalet_settings_t settings;
-    if (keyvalet_settings_get(&settings) != ESP_OK || !s_lock) return ESP_ERR_INVALID_STATE;
-    xSemaphoreTake(s_lock, portMAX_DELAY);
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    for(unsigned i=0;i<2;i++){
+        /* Config gate already cancelled RESERVED; an ACTIVE pulse was refused,
+         * never forcibly truncated. Invalidate all unstarted software guards. */
+        if(!s_operation_guard[i].started){keyvalet_operation_guard_cancel(&s_operation_guard[i]);s_status.lock_operation_active[i]=false;}
+        s_status.lock_enabled[i]=settings.lock_enabled[i];
+    }
+    uint8_t mask=0;
+    for(unsigned i=0;i<4;i++){
+        if(settings.sensor_enabled[i])mask|=1U<<i;
+        s_status.sensor_enabled[i]=settings.sensor_enabled[i];s_status.sensor_known[i]=false;
+        s_status.sensor_open[i]=false;s_status.sensor_unexpected_open[i]=false;
+        s_status.sensor_alarm_active[i]=false;s_status.sensor_alarm_silenced[i]=false;
+        s_sensor_silence_deadline[i]=0;
+        if(i<2)s_reminder_deadline[i]=0;
+    }
+    s_input_generation=keyvalet_input_monitor_set_channels(mask);
+#endif
+    s_status.configuration_revision=settings.revision;
     for (size_t index = 0; index < KEYVALET_LOCK_COUNT; ++index) {
         if (settings.lock_sensor_required[index] != s_settings.lock_sensor_required[index]) {
             /* Administrative dependency changes invalidate old door bookkeeping,
@@ -415,15 +536,83 @@ esp_err_t keyvalet_device_controller_apply_settings(void)
         if (!settings.sensor_monitoring_enabled[index])
             s_reminder_deadline[index] = 0;
     const keyvalet_alarm_output_t remaining = alarm_output_locked();
-    xSemaphoreGive(s_lock);
     reconcile_alarm_tone(remaining);
+}
+esp_err_t keyvalet_device_maintenance_begin(void){
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    if(!s_transition_lock||!s_lock)return ESP_ERR_INVALID_STATE;
+    xSemaphoreTake(s_transition_lock,portMAX_DELAY);xSemaphoreTake(s_lock,portMAX_DELAY);
+    /* Wait for a finite active pulse without taking its timer's output mutex. */
+    esp_err_t e=keyvalet_lock_flash_begin();if(e==ESP_OK){keyvalet_lock_flash_end();e=keyvalet_lock_configuration_begin();}
+    if(e==ESP_OK)for(unsigned i=0;i<2;i++){
+        keyvalet_operation_guard_cancel(&s_operation_guard[i]);s_status.lock_operation_active[i]=false;s_operation_timeout_s[i]=0;
+    }
+    xSemaphoreGive(s_lock);if(e!=ESP_OK)xSemaphoreGive(s_transition_lock);return e;
+#else
+    return ESP_ERR_NOT_ALLOWED;
+#endif
+}
+void keyvalet_device_maintenance_end(void){
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    keyvalet_lock_maintenance_end();xSemaphoreGive(s_transition_lock);
+#endif
+}
+esp_err_t keyvalet_device_transfer_begin(void){
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    esp_err_t e=keyvalet_device_maintenance_begin();if(e==ESP_OK)xSemaphoreGive(s_transition_lock);return e;
+#else
+    return ESP_ERR_NOT_ALLOWED;
+#endif
+}
+esp_err_t keyvalet_device_controller_apply_settings(void)
+{
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    /* Startup health/readback only. The sole M6 writer is configure() below;
+     * this legacy hook must not become a second policy-publication path. */
+    if(!s_transition_lock||!keyvalet_settings_healthy())return ESP_ERR_INVALID_STATE;
+    xSemaphoreTake(s_transition_lock,portMAX_DELAY);xSemaphoreTake(s_lock,portMAX_DELAY);
+    keyvalet_settings_t actual;uint8_t stored[48],applied[48];
+    bool same=keyvalet_settings_get(&actual)==ESP_OK&&keyvalet_settings_v5_encode(&actual,stored)&&
+        keyvalet_settings_v5_encode(&s_settings,applied)&&!memcmp(stored,applied,48);
+    xSemaphoreGive(s_lock);xSemaphoreGive(s_transition_lock);
+    return same?ESP_OK:ESP_ERR_NOT_ALLOWED;
+#else
+    keyvalet_settings_t settings;
+    if(keyvalet_settings_get(&settings)!=ESP_OK||!s_lock)return ESP_ERR_INVALID_STATE;
+    xSemaphoreTake(s_lock,portMAX_DELAY);apply_settings_locked(settings);xSemaphoreGive(s_lock);
     return ESP_OK;
+#endif
+}
+#ifdef CONFIG_KEYVALET_FOUNDATION
+typedef struct {const keyvalet_admin_operation_t *op;keyvalet_admin_verifier_t verify;void *context;bool maintenance;} config_authorization_t;
+static bool config_authorize(const keyvalet_settings_t *settings,keyvalet_settings_revision_t revision,void *opaque){
+    config_authorization_t *a=opaque;keyvalet_lifecycle_t lc;int64_t utc;
+    uint8_t proposed[48],intended[48];
+    if(revision!=a->op->expected_revision||!keyvalet_settings_v5_encode(settings,proposed)||!keyvalet_settings_v5_encode(&a->op->settings,intended)||memcmp(proposed,intended,48)||
+       !keyvalet_security_lifecycle_get(&lc)||!keyvalet_time_get_utc(&utc)||!keyvalet_admin_authorize(a->op,&lc,utc,a->verify,a->context))return false;
+    a->maintenance=keyvalet_lock_configuration_begin()==ESP_OK;return a->maintenance;
+}
+#endif
+esp_err_t keyvalet_device_configure(const keyvalet_admin_operation_t *op,keyvalet_admin_verifier_t verify,void *context){
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    if(!op||op->ack||!verify||!s_transition_lock)return ESP_ERR_NOT_ALLOWED;
+    xSemaphoreTake(s_transition_lock,portMAX_DELAY);xSemaphoreTake(s_lock,portMAX_DELAY);
+    config_authorization_t a={.op=op,.verify=verify,.context=context};
+    esp_err_t e=keyvalet_settings_commit_channels(&op->settings,op->expected_revision,config_authorize,&a);
+    if(e==ESP_OK){keyvalet_settings_t actual;if(keyvalet_settings_get(&actual)==ESP_OK)apply_settings_locked(actual);else e=ESP_FAIL;}
+    if(a.maintenance)keyvalet_lock_maintenance_end();
+    xSemaphoreGive(s_lock);
+    if(e==ESP_OK){int64_t utc=0;bool valid=keyvalet_time_get_utc(&utc);if(keyvalet_journal_append_observed(KEYVALET_EVENT_CONFIG_UPDATED,0,5,now_ms(),utc,valid,s_settings.revision)!=ESP_OK)keyvalet_journal_capture_lost(false);}
+    xSemaphoreGive(s_transition_lock);return e;
+#else
+    (void)op;(void)verify;(void)context;return ESP_ERR_NOT_ALLOWED;
+#endif
 }
 esp_err_t keyvalet_device_unlock_reserve(keyvalet_lock_id_t lock,
                                          bool timeout_present,
                                          uint32_t door_open_timeout_s)
 {
-    if (!s_lock || lock >= KEYVALET_LOCK_COUNT ||
+    if (!keyvalet_settings_operational_allowed() || !s_lock || lock >= KEYVALET_LOCK_COUNT ||
         !keyvalet_unlock_timeout_valid(timeout_present, door_open_timeout_s)) {
         return ESP_ERR_INVALID_STATE;
     }
@@ -431,7 +620,12 @@ esp_err_t keyvalet_device_unlock_reserve(keyvalet_lock_id_t lock,
         return ESP_ERR_INVALID_STATE;
     const keyvalet_sensor_id_t sensor = (keyvalet_sensor_id_t)lock;
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    if (!keyvalet_operation_guard_reserve(
+    if (
+#ifdef CONFIG_KEYVALET_FOUNDATION
+        !keyvalet_settings_operational_allowed()||!s_settings.channels_approved||!s_settings.lock_enabled[lock]||
+        (s_settings.lock_sensor_required[lock]&&!s_settings.sensor_enabled[sensor])||
+#endif
+        !keyvalet_operation_guard_reserve(
             &s_operation_guard[lock], s_settings.lock_sensor_required[lock],
             s_status.sensor_known[sensor],
             s_status.sensor_open[sensor])) {
@@ -463,10 +657,15 @@ void keyvalet_device_unlock_cancel(keyvalet_lock_id_t lock)
 }
 esp_err_t keyvalet_device_unlock_commit(keyvalet_lock_id_t lock)
 {
-    if (!s_lock || lock >= KEYVALET_LOCK_COUNT) return ESP_ERR_INVALID_STATE;
+    if (!keyvalet_settings_operational_allowed() || !s_lock || lock >= KEYVALET_LOCK_COUNT) return ESP_ERR_INVALID_STATE;
     const keyvalet_sensor_id_t sensor = (keyvalet_sensor_id_t)lock;
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    if (!keyvalet_operation_guard_active(&s_operation_guard[lock]) ||
+    if (
+#ifdef CONFIG_KEYVALET_FOUNDATION
+        !keyvalet_settings_operational_allowed()||!s_settings.channels_approved||!s_settings.lock_enabled[lock]||
+        (s_settings.lock_sensor_required[lock]&&(!s_settings.sensor_enabled[sensor]||!s_status.sensor_known[sensor]))||
+#endif
+        !keyvalet_operation_guard_active(&s_operation_guard[lock]) ||
         s_operation_guard[lock].started ||
         s_operation_guard[lock].door_open ||
         (s_operation_guard[lock].sensor_required && s_status.sensor_open[sensor])) {

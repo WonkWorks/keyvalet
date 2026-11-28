@@ -119,6 +119,9 @@ bool keyvalet_journal_slot_is_erased(const uint8_t input[KEYVALET_JOURNAL_RECORD
 
 const char *keyvalet_event_type_name(keyvalet_event_type_t type)
 {
+    if(type==KEYVALET_EVENT_ADMIN_OPERATION)return "ADMIN_OPERATION";
+    if(type==KEYVALET_EVENT_QUEUE_CAPTURE_LOSS)return "QUEUE_CAPTURE_LOSS";
+    if(type==KEYVALET_EVENT_APPEND_CAPTURE_LOSS)return "APPEND_CAPTURE_LOSS";
     switch (type) {
     case KEYVALET_EVENT_DEVICE_BOOT: return "DEVICE_BOOT";
     case KEYVALET_EVENT_HEARTBEAT: return "HEARTBEAT";

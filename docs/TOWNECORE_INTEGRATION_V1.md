@@ -1,5 +1,12 @@
 # TowneCore firmware integration contract — revision 2 (M11C)
 
+M6/v0.6.0 update: [READINESS-V1/DIAGNOSTICS-V1](M6_READINESS_DIAGNOSTICS.md) now
+defines the firmware-side authenticated per-browser readiness contract. M6
+welcome/TLS admission is CONNECTED_UNVERIFIED, and the physical LED aggregates
+valid READY leases, not raw sockets. TowneCore signing/relay/UI integration is
+still future work; no TowneCore source was modified. Experimental baseline
+readiness claims below do not override this contract or the M6 actuation inhibit.
+
 Scope: the actual KeyValet v0.4.2 firmware and release/tooling interfaces. This
 handoff is versioned independently of UNLOCK-V2, CONFIG-V3, ENROLL-V1, ACK-V1 and
 the `/api/v1/` namespace. M11C implements device WSS/TLS/USB mechanisms, not a

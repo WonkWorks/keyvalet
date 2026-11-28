@@ -22,6 +22,8 @@ static keyvalet_settings_t configuration = {
     .default_door_open_timeout_s = 90, .lock_sensor_required = {true, true},
     .sensor_monitoring_enabled = {true, true, true, true},
 };
+static bool settings_health = true;
+bool keyvalet_settings_operational_allowed(void) { return settings_health; }
 static const keyvalet_hardware_profile_t profile = {
     .lock_gpio = {10, 3}, .sensor_gpio = {6, 7, 18, 19},
     .status_led_gpio = 4, .button_gpio = 2, .solenoid_active_high = true,
@@ -44,8 +46,16 @@ void vSemaphoreDelete(SemaphoreHandle_t mutex)
 { assert(pthread_mutex_destroy(mutex) == 0); free(mutex); }
 QueueHandle_t xQueueCreate(unsigned length, size_t item_size)
 { (void)length; (void)item_size; return &configuration; }
+#ifdef M6_CHANNEL_CONTROLLER_TEST
+static input_event_t captured[16];static unsigned queued;
+#endif
 int xQueueSend(QueueHandle_t queue, const void *item, unsigned timeout)
-{ (void)queue; (void)item; (void)timeout; return pdTRUE; }
+{ (void)queue; (void)item; (void)timeout;
+#ifdef M6_CHANNEL_CONTROLLER_TEST
+    if(queued==16)return 0;
+    captured[queued++]=*(const input_event_t*)item;
+#endif
+    return pdTRUE; }
 int xQueueReceive(QueueHandle_t queue, void *item, unsigned timeout)
 { (void)queue; (void)item; (void)timeout; return 0; }
 int xTaskCreate(void (*task)(void *), const char *name, unsigned stack,
@@ -221,10 +231,17 @@ static void monitoring_and_invalid(unsigned lock)
     assert(urgent_count && s_status.sensor_alarm_active[3]);
     assert(!s_status.sensor_alarm_active[2] && !s_status.sensor_alarm_active[lock]);
 }
+static void unhealthy(unsigned lock) {
+    state(lock,false,true); settings_health=false;
+    assert(keyvalet_device_unlock_reserve(lock,false,0)!=ESP_OK);
+    settings_health=true; assert(keyvalet_device_unlock_reserve(lock,false,0)==ESP_OK);
+    settings_health=false; assert(keyvalet_device_unlock_commit(lock)!=ESP_OK);
+    assert(!gpio[10]&&!gpio[3]); keyvalet_device_unlock_cancel(lock);
+}
 int main(void)
 {
     void (*cases[])(unsigned) = {required_zero, unexpected_zero, positive_and_default,
-        independent, dependency_changes, monitoring_and_invalid};
+        independent, dependency_changes, monitoring_and_invalid, unhealthy};
     for (size_t test = 0; test < sizeof(cases)/sizeof(cases[0]); ++test) {
         for (unsigned lock = 0; lock < 2; ++lock) {
             const pid_t child = fork(); assert(child >= 0);

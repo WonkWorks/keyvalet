@@ -12,6 +12,32 @@
 #include "mbedtls/platform_util.h"
 #include "mbedtls/x509_crt.h"
 #include "mbedtls/x509_csr.h"
+#include "mbedtls/sha256.h"
+#include "mbedtls/ecdsa.h"
+
+esp_err_t keyvalet_tls_fingerprints(const char *chain,size_t length,
+    uint8_t spki[32],uint8_t leaf[32],uint8_t ordered_chain[32])
+{
+    if(!chain||!length||length>KEYVALET_TLS_CHAIN_MAX||memchr(chain,0,length)||chain[length])return ESP_ERR_INVALID_ARG;
+    mbedtls_x509_crt crt;mbedtls_x509_crt_init(&crt);
+    mbedtls_sha256_context digest;mbedtls_sha256_init(&digest);
+    int result=mbedtls_x509_crt_parse(&crt,(const uint8_t*)chain,length+1);
+    uint8_t der[256];int used=0;
+    if(!result){used=mbedtls_pk_write_pubkey_der(&crt.pk,der,sizeof(der));if(used<=0)result=-1;}
+    if(!result)result=mbedtls_sha256(der+sizeof(der)-used,(size_t)used,spki,0);
+    if(!result)result=mbedtls_sha256(crt.raw.p,crt.raw.len,leaf,0);
+    if(!result)result=mbedtls_sha256_starts(&digest,0);
+    unsigned count=0;
+    for(mbedtls_x509_crt *c=&crt;!result&&c;c=c->next){
+        if(!c->raw.len||++count>4){result=-1;break;}
+        size_t n=c->raw.len;uint8_t prefix[4]={(uint8_t)(n>>24),(uint8_t)(n>>16),(uint8_t)(n>>8),(uint8_t)n};
+        result=mbedtls_sha256_update(&digest,prefix,4);
+        if(!result)result=mbedtls_sha256_update(&digest,c->raw.p,n);
+    }
+    if(!result)result=mbedtls_sha256_finish(&digest,ordered_chain);
+    mbedtls_sha256_free(&digest);mbedtls_x509_crt_free(&crt);
+    return result?ESP_FAIL:ESP_OK;
+}
 
 static int random_bytes(void *context, unsigned char *output, size_t length)
 {
@@ -75,6 +101,20 @@ static int parse_key(mbedtls_pk_context *pk, const uint8_t *key, size_t length)
     if (!result && (mbedtls_pk_get_type(pk) != MBEDTLS_PK_ECKEY || mbedtls_pk_get_bitlen(pk) != 256 ||
         mbedtls_pk_ec(*pk)->MBEDTLS_PRIVATE(grp).id != MBEDTLS_ECP_DP_SECP256R1)) result = -1;
     return result;
+}
+static bool receipt_hex(const char *s,size_t n){if(!s||strlen(s)!=n)return false;for(size_t i=0;i<n;i++)if(!((s[i]>='0'&&s[i]<='9')||(s[i]>='a'&&s[i]<='f')))return false;return true;}
+esp_err_t keyvalet_tls_material_receipt(const uint8_t *key,size_t length,const char *uid,const char *nonce,const char *operation,const char *snapshot,char signature[129]){
+    if(!uid||strlen(uid)!=21||strncmp(uid,"keyvalet-",9)||!receipt_hex(uid+9,12)||!receipt_hex(nonce,64)||!receipt_hex(operation,32)||!receipt_hex(snapshot,64)||!signature)return ESP_ERR_INVALID_ARG;
+    char message[256];int n=snprintf(message,sizeof(message),"KEYVALET-STATE-RECEIPT-V1\n%s\n%s\n%s\n%s\n",uid,nonce,operation,snapshot);
+    if(n<=0||(size_t)n>=sizeof(message))return ESP_ERR_INVALID_SIZE;
+    mbedtls_pk_context pk;mbedtls_pk_init(&pk);mbedtls_mpi r,s;mbedtls_mpi_init(&r);mbedtls_mpi_init(&s);uint8_t digest[32],raw[64];
+    int result=parse_key(&pk,key,length);
+    if(!result)result=mbedtls_sha256((const uint8_t*)message,(size_t)n,digest,0);
+    if(!result){mbedtls_ecp_keypair *ec=mbedtls_pk_ec(pk);result=mbedtls_ecdsa_sign(&ec->MBEDTLS_PRIVATE(grp),&r,&s,&ec->MBEDTLS_PRIVATE(d),digest,32,random_bytes,NULL);}
+    if(!result)result=mbedtls_mpi_write_binary(&r,raw,32);
+    if(!result)result=mbedtls_mpi_write_binary(&s,raw+32,32);
+    if(!result){const char *d="0123456789abcdef";for(unsigned i=0;i<64;i++){signature[i*2]=d[raw[i]>>4];signature[i*2+1]=d[raw[i]&15];}signature[128]=0;}
+    mbedtls_platform_zeroize(raw,sizeof(raw));mbedtls_mpi_free(&r);mbedtls_mpi_free(&s);mbedtls_pk_free(&pk);return result?ESP_FAIL:ESP_OK;
 }
 
 esp_err_t keyvalet_tls_key_generate(uint8_t key[KEYVALET_TLS_KEY_MAX], size_t *length)

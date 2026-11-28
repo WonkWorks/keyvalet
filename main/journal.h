@@ -6,6 +6,8 @@
 
 #include "esp_err.h"
 #include "journal_format.h"
+#include "journal_history.h"
+#include "admin_contract.h"
 
 typedef enum {
     KEYVALET_JOURNAL_UNAVAILABLE,
@@ -29,6 +31,8 @@ typedef struct {
     uint64_t max_append_us;
     uint64_t max_erase_us;
     keyvalet_journal_health_t health;
+    keyvalet_history_t history;
+    bool history_healthy, loss_durable;
 } keyvalet_journal_stats_t;
 
 typedef void (*keyvalet_journal_commit_listener_t)(
@@ -37,6 +41,25 @@ typedef void (*keyvalet_journal_commit_listener_t)(
 esp_err_t keyvalet_journal_init(void);
 esp_err_t keyvalet_journal_append(keyvalet_event_type_t type, uint16_t flags,
                                   uint32_t detail);
+/* Preserve capture time and configuration revision instead of dequeue time. */
+esp_err_t keyvalet_journal_append_observed(keyvalet_event_type_t,uint16_t,uint32_t,
+    uint64_t uptime_ms,int64_t utc,bool utc_valid,uint64_t revision);
+void keyvalet_journal_capture_lost(bool queue_overflow);
+esp_err_t keyvalet_journal_flush_loss(void);
+/* ADMIN migration verifier must authorize this exact whole
+ * retained partition hash, produced cursor, legacy ACK and proposed epoch. */
+typedef bool (*keyvalet_history_authorizer_t)(const uint8_t epoch[16],
+    const uint8_t partition_sha256[32],uint64_t produced,uint64_t legacy_ack,void *);
+esp_err_t keyvalet_journal_bind_epoch(const uint8_t epoch[16],uint64_t expected_produced,
+    keyvalet_history_authorizer_t,void *);
+/* Public witness only, never raw storage. Unbound healthy history and verified
+ * legacy cursor required; exported only in authenticated ADMIN state evidence. */
+esp_err_t keyvalet_journal_binding_witness(uint8_t partition_sha256[32],
+    uint64_t *produced,uint64_t *legacy_ack);
+esp_err_t keyvalet_journal_ack_v2(const keyvalet_admin_operation_t *,
+    keyvalet_admin_verifier_t,void *);
+esp_err_t keyvalet_journal_read_epoch(const uint8_t epoch[16],uint64_t start,
+    keyvalet_journal_record_t *,size_t,size_t *,uint64_t *,bool *,uint64_t *,uint64_t *,keyvalet_journal_stats_t *);
 esp_err_t keyvalet_journal_get_stats(keyvalet_journal_stats_t *stats);
 esp_err_t keyvalet_journal_get_sync_view(uint64_t from_sequence,
     keyvalet_journal_stats_t *stats, uint64_t *gap_start, uint64_t *gap_end);

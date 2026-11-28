@@ -5,6 +5,7 @@
 #include "journal.h"
 #include "journal_sync_contract.h"
 #include "nvs.h"
+#include "sdkconfig.h"
 
 #define SYNC_NAMESPACE "keyvalet_sync"
 #define SYNC_CURSOR_KEY "cursor_v1"
@@ -18,6 +19,14 @@ esp_err_t keyvalet_journal_sync_init(void)
     if (s_lock != NULL) return ESP_ERR_INVALID_STATE;
     s_lock = xSemaphoreCreateMutex();
     if (s_lock == NULL) return ESP_ERR_NO_MEM;
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    keyvalet_journal_stats_t history;
+    if(keyvalet_journal_get_stats(&history)!=ESP_OK||!history.history_healthy)return ESP_ERR_INVALID_STATE;
+    if(keyvalet_history_bound(&history.history)){
+        if(history.history.ack>history.produced_sequence)return ESP_ERR_INVALID_STATE;
+        s_acknowledged_sequence=history.history.ack;s_ready=true;return ESP_OK;
+    }
+#endif
     esp_err_t result = nvs_open(SYNC_NAMESPACE, NVS_READWRITE, &s_nvs);
     if (result != ESP_OK) return result;
     keyvalet_journal_cursor_blob_t blob = {0};
@@ -41,7 +50,12 @@ esp_err_t keyvalet_journal_sync_get_status(
     if (status == NULL) return ESP_ERR_INVALID_ARG;
     if (!s_ready || s_lock == NULL) return ESP_ERR_INVALID_STATE;
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    const uint64_t acknowledged = s_acknowledged_sequence;
+    uint64_t acknowledged = s_acknowledged_sequence;
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    keyvalet_journal_stats_t history;
+    if(keyvalet_journal_get_stats(&history)!=ESP_OK||!history.history_healthy){xSemaphoreGive(s_lock);return ESP_ERR_INVALID_STATE;}
+    if(keyvalet_history_bound(&history.history))acknowledged=history.history.ack;
+#endif
     const uint64_t first_unacknowledged = acknowledged == UINT64_MAX
         ? UINT64_MAX : acknowledged + 1U;
     keyvalet_journal_stats_t stats;
@@ -67,6 +81,9 @@ esp_err_t keyvalet_journal_sync_get_status(
 
 esp_err_t keyvalet_journal_sync_advance(uint64_t sequence, bool *already_acknowledged)
 {
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    (void)sequence;(void)already_acknowledged;return ESP_ERR_NOT_ALLOWED;
+#else
     if (already_acknowledged == NULL) return ESP_ERR_INVALID_ARG;
     if (!s_ready || s_lock == NULL) return ESP_ERR_INVALID_STATE;
     keyvalet_journal_stats_t stats;
@@ -100,4 +117,5 @@ esp_err_t keyvalet_journal_sync_advance(uint64_t sequence, bool *already_acknowl
     *already_acknowledged = false;
     xSemaphoreGive(s_lock);
     return result;
+#endif
 }

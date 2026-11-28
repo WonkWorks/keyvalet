@@ -39,7 +39,7 @@ def render_header(prefix: str, variant: str) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project-root", type=Path, required=True)
-    parser.add_argument("--variant", choices=("production", "diagnostic"), required=True)
+    parser.add_argument("--variant", choices=("production", "diagnostic", "recovery"), required=True)
     parser.add_argument("--output", type=Path, required=True)
     arguments = parser.parse_args()
 

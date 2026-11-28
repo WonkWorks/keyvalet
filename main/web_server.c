@@ -32,9 +32,14 @@
 #include "network_manager.h"
 #include "security.h"
 #include "settings.h"
+#include "admin_service.h"
+#include "maintenance.h"
+#include "deauthorization_verify.h"
 #include "sdkconfig.h"
 #include "time_sync.h"
 #include "tls_identity.h"
+#include "readiness_service.h"
+#include "protocol_json.h"
 
 #define EVENT_QUEUE_LENGTH 32U
 #define JSON_BUFFER_SIZE 4096U
@@ -110,7 +115,6 @@ size_t keyvalet_web_server_client_count(void)
 static bool add_client(int fd)
 {
     bool added = false;
-    size_t count;
     xSemaphoreTake(s_client_lock, portMAX_DELAY);
     for (size_t index = 0; index < s_client_count; ++index) {
         if (s_client_fds[index] == fd) {
@@ -123,9 +127,7 @@ static bool add_client(int fd)
         s_last_rx[s_client_count++] = esp_timer_get_time();
         added = true;
     }
-    count = s_client_count;
     xSemaphoreGive(s_client_lock);
-    keyvalet_connectivity_indicator_set_clients(count);
     return added;
 }
 
@@ -145,14 +147,20 @@ static void remove_client(int fd)
     }
     count = s_client_count;
     xSemaphoreGive(s_client_lock);
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    keyvalet_readiness_service_disconnect(fd);
+    keyvalet_admin_service_disconnect(fd);
+#endif
     if (removed) {
         ESP_LOGI(TAG, "WebSocket client disconnected; clients=%u", (unsigned)count);
     }
-    keyvalet_connectivity_indicator_set_clients(count);
 }
 
 static int build_status_json(char *output, size_t capacity, const char *message_type)
 {
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    return keyvalet_readiness_service_identity(-1,message_type,output,capacity);
+#endif
     keyvalet_network_status_t network = {0};
     keyvalet_device_status_t device = {0};
     keyvalet_journal_stats_t journal = {0};
@@ -293,7 +301,25 @@ static int build_status_json(char *output, size_t capacity, const char *message_
     cJSON_AddNumberToObject(identity, "certificate_expires_at", (double)tls.not_after);
     cJSON_AddBoolToObject(identity, "candidate_available", tls.candidate);
     cJSON_AddStringToObject(identity, "activation", keyvalet_web_server_tls_activation_state());
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    cJSON_AddStringToObject(identity, "maintenance_state", keyvalet_maintenance_healthy()?"ADMIN_V1_REQUIRED":"UNAVAILABLE");
+#else
     cJSON_AddStringToObject(identity, "maintenance_state", "NOT_IMPLEMENTED");
+#endif
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    cJSON *foundation=cJSON_AddObjectToObject(root,"foundation");
+    if(!foundation){cJSON_Delete(root);return -1;}
+    keyvalet_lifecycle_t lifecycle;
+    keyvalet_trust_storage_t kind=keyvalet_security_trust_storage();
+    cJSON_AddNumberToObject(foundation,"trust_schema",keyvalet_security_lifecycle_get(&lifecycle)?2:0);
+    cJSON_AddStringToObject(foundation,"trust_state",kind==KEYVALET_TRUST_LIFECYCLE?"LIFECYCLE":
+        kind==KEYVALET_TRUST_M5_IMPORT_REQUIRED?"M5_IMPORT_REQUIRED":kind==KEYVALET_TRUST_EMPTY?"FRESH_COMMISSIONING_REQUIRED":"INVALID");
+    cJSON_AddBoolToObject(foundation,"trust_available",keyvalet_security_is_available());
+    cJSON_AddBoolToObject(foundation,"settings_healthy",keyvalet_settings_healthy());
+    cJSON_AddBoolToObject(foundation,"operational_inhibited",true);
+    cJSON_AddStringToObject(foundation,"ota_transfer","NOT_IMPLEMENTED");
+    cJSON_AddStringToObject(foundation,"migration","EXPLICIT_AUTHORIZATION_REQUIRED_NO_HANDLER");
+#endif
     cJSON *resources = cJSON_AddObjectToObject(root, "resources");
     if (!resources) { cJSON_Delete(root); return -1; }
     cJSON_AddNumberToObject(resources, "free_heap_bytes", heap_caps_get_free_size(MALLOC_CAP_8BIT));
@@ -321,6 +347,14 @@ static int build_event_json(char *output, size_t capacity,
     } else {
         snprintf(utc_json, sizeof(utc_json), "null");
     }
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    keyvalet_journal_stats_t state;
+    if(keyvalet_journal_get_stats(&state)!=ESP_OK||!state.history_healthy||!keyvalet_history_bound(&state.history))return -1;
+    char epoch[33],metadata[25];
+    for(unsigned i=0;i<16;i++)snprintf(epoch+i*2,3,"%02x",state.history.epoch[i]);
+    for(unsigned i=0;i<12;i++)snprintf(metadata+i*2,3,"%02x",record->metadata[i]);
+    return snprintf(output,capacity,"{\"type\":\"event\",\"protocol_version\":2,\"device_uid\":\"%s\",\"journal_epoch\":\"%s\",\"sequence\":\"%" PRIu64 "\",\"event\":\"%s\",\"uptime_ms\":\"%" PRIu64 "\",\"utc_s\":%s,\"flags\":%u,\"detail\":%" PRIu32 ",\"metadata_hex\":\"%s\"}",keyvalet_tls_device_uid(),epoch,record->sequence,keyvalet_event_type_name(record->type),record->uptime_ms,utc_json,record->flags,record->detail,metadata);
+#endif
     const char *lock_id =
         record->type == KEYVALET_EVENT_LOCK_UNLOCK_AUTHORIZED
             ? (record->detail == 1U ? "lock_1" :
@@ -454,6 +488,7 @@ static esp_err_t ws_result(httpd_req_t *request, const char *operation_id,
     return result;
 }
 
+#ifndef CONFIG_KEYVALET_RECOVERY_ONLY
 static esp_err_t ws_unlock_result(httpd_req_t *request, const char *operation_id,
                                   const char *lock_id, bool accepted,
                                   const char *code)
@@ -471,6 +506,7 @@ static esp_err_t ws_unlock_result(httpd_req_t *request, const char *operation_id
     return result;
 }
 
+#endif
 static bool parse_authorization(cJSON *root, keyvalet_authorization_t *authorization)
 {
     authorization->operation_id = json_string(root, "operation_id");
@@ -526,6 +562,7 @@ static esp_err_t handle_enroll_complete(httpd_req_t *request, cJSON *root)
                      result == ESP_OK ? "ENROLLED" : esp_err_to_name(result));
 }
 
+#ifndef CONFIG_KEYVALET_RECOVERY_ONLY
 static esp_err_t handle_targeted_unlock(httpd_req_t *request, cJSON *root)
 {
     keyvalet_authorization_t authorization = {0};
@@ -584,6 +621,7 @@ static esp_err_t handle_targeted_unlock(httpd_req_t *request, cJSON *root)
         result == ESP_OK ? "ACCEPTED" : esp_err_to_name(result));
 }
 
+#endif
 static bool add_journal_record_json(cJSON *records,
                                     const keyvalet_journal_record_t *record)
 {
@@ -596,12 +634,23 @@ static bool add_journal_record_json(cJSON *records,
     metadata_hex[sizeof(record->metadata) * 2U] = '\0';
     cJSON *item = cJSON_CreateObject();
     if (item == NULL) return false;
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    char sequence[24],uptime[24];snprintf(sequence,sizeof(sequence),"%" PRIu64,record->sequence);snprintf(uptime,sizeof(uptime),"%" PRIu64,record->uptime_ms);
+#endif
     const bool complete =
         cJSON_AddStringToObject(item, "device_id", keyvalet_network_device_id()) &&
+#ifdef CONFIG_KEYVALET_FOUNDATION
+        cJSON_AddStringToObject(item,"sequence",sequence) &&
+#else
         cJSON_AddNumberToObject(item, "sequence", (double)record->sequence) &&
+#endif
         cJSON_AddNumberToObject(item, "event_id", (double)record->type) &&
         cJSON_AddStringToObject(item, "event", keyvalet_event_type_name(record->type)) &&
+#ifdef CONFIG_KEYVALET_FOUNDATION
+        cJSON_AddStringToObject(item,"uptime_ms",uptime) &&
+#else
         cJSON_AddNumberToObject(item, "uptime_ms", (double)record->uptime_ms) &&
+#endif
         ((record->flags & KEYVALET_EVENT_FLAG_WALL_TIME_VALID) != 0
             ? cJSON_AddNumberToObject(item, "utc_s", (double)record->wall_time_s)
             : cJSON_AddNullToObject(item, "utc_s")) &&
@@ -614,15 +663,29 @@ static bool add_journal_record_json(cJSON *records,
     }
     return true;
 }
+#ifdef CONFIG_KEYVALET_FOUNDATION
+static cJSON *journal_u64(cJSON *object,const char *key,uint64_t value)
+{char text[24];snprintf(text,sizeof(text),"%" PRIu64,value);return cJSON_AddStringToObject(object,key,text);}
+#else
+#define journal_u64 cJSON_AddNumberToObject
+#endif
 
 static esp_err_t handle_journal_get(httpd_req_t *request, cJSON *root)
 {
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    const unsigned sync_protocol=2;
+    const char *epoch_text=json_string(root,"journal_epoch");uint8_t epoch[16];
+    if(!keyvalet_protocol_hex(epoch_text,16))return ws_result(request,NULL,false,"JOURNAL_EPOCH_REQUIRED");
+    for(unsigned i=0;i<16;i++){unsigned byte;if(sscanf(epoch_text+i*2,"%2x",&byte)!=1)return ESP_FAIL;epoch[i]=(uint8_t)byte;}
+#else
+    const unsigned sync_protocol=KEYVALET_JOURNAL_SYNC_PROTOCOL_VERSION;
+#endif
     int64_t protocol_version;
     uint64_t from_sequence;
     uint32_t limit;
     const char *request_id = json_string(root, "request_id");
     if (!json_i64(root, "protocol_version", &protocol_version) ||
-        protocol_version != KEYVALET_JOURNAL_SYNC_PROTOCOL_VERSION ||
+        protocol_version != sync_protocol ||
         !json_u64(root, "from_sequence", &from_sequence) ||
         !json_u32(root, "limit", &limit) || limit == 0 ||
         limit > KEYVALET_JOURNAL_SYNC_MAX_BATCH || request_id == NULL) {
@@ -633,7 +696,12 @@ static esp_err_t handle_journal_get(httpd_req_t *request, cJSON *root)
     uint64_t next_sequence, gap_start, gap_end;
     keyvalet_journal_stats_t snapshot;
     bool more;
-    esp_err_t result = keyvalet_journal_read_batch(
+    esp_err_t result =
+#ifdef CONFIG_KEYVALET_FOUNDATION
+        keyvalet_journal_read_epoch(epoch,
+#else
+        keyvalet_journal_read_batch(
+#endif
         from_sequence, records, limit, &count, &next_sequence, &more,
         &gap_start, &gap_end, &snapshot);
     if (result != ESP_OK)
@@ -645,25 +713,25 @@ static esp_err_t handle_journal_get(httpd_req_t *request, cJSON *root)
         cJSON_Delete(response);
         return ESP_ERR_NO_MEM;
     }
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    if(!cJSON_AddStringToObject(response,"device_uid",keyvalet_tls_device_uid())||!cJSON_AddStringToObject(response,"journal_epoch",epoch_text)){cJSON_Delete(response);return ESP_ERR_NO_MEM;}
+#endif
     const bool complete =
         cJSON_AddStringToObject(response, "type", "journal_batch") &&
         cJSON_AddNumberToObject(response, "protocol_version",
-                                KEYVALET_JOURNAL_SYNC_PROTOCOL_VERSION) &&
+                                sync_protocol) &&
         cJSON_AddStringToObject(response, "request_id", request_id) &&
         cJSON_AddStringToObject(response, "device_id", keyvalet_network_device_id()) &&
-        cJSON_AddNumberToObject(response, "requested_from_sequence", (double)from_sequence) &&
-        cJSON_AddNumberToObject(response, "next_sequence", (double)next_sequence) &&
+        journal_u64(response, "requested_from_sequence", from_sequence) &&
+        journal_u64(response, "next_sequence", next_sequence) &&
         cJSON_AddNumberToObject(response, "returned_count", (double)count) &&
         cJSON_AddBoolToObject(response, "more", more) &&
-        cJSON_AddNumberToObject(response, "oldest_available_sequence",
-                                (double)snapshot.oldest_sequence) &&
-        cJSON_AddNumberToObject(response, "latest_available_sequence",
-                                (double)snapshot.latest_sequence) &&
-        cJSON_AddNumberToObject(response, "highest_produced_sequence",
-                                (double)snapshot.produced_sequence) &&
+        journal_u64(response, "oldest_available_sequence", snapshot.oldest_sequence) &&
+        journal_u64(response, "latest_available_sequence", snapshot.latest_sequence) &&
+        journal_u64(response, "highest_produced_sequence", snapshot.produced_sequence) &&
         cJSON_AddBoolToObject(gap, "exists", gap_start != 0) &&
-        cJSON_AddNumberToObject(gap, "start_sequence", (double)gap_start) &&
-        cJSON_AddNumberToObject(gap, "end_sequence", (double)gap_end);
+        journal_u64(gap, "start_sequence", gap_start) &&
+        journal_u64(gap, "end_sequence", gap_end);
     if (!complete) {
         cJSON_Delete(response);
         return ESP_ERR_NO_MEM;
@@ -679,6 +747,7 @@ static esp_err_t handle_journal_get(httpd_req_t *request, cJSON *root)
     return result;
 }
 
+#ifndef CONFIG_KEYVALET_FOUNDATION
 static esp_err_t handle_journal_ack(httpd_req_t *request, cJSON *root)
 {
     keyvalet_authorization_t authorization = {0};
@@ -728,6 +797,7 @@ static esp_err_t handle_journal_ack(httpd_req_t *request, cJSON *root)
     return send_result;
 }
 
+#endif
 static esp_err_t websocket_pre_handshake(httpd_req_t *request)
 {
     if (set_console_cors(request) != ESP_OK) return ESP_ERR_NOT_ALLOWED;
@@ -741,11 +811,23 @@ static esp_err_t websocket_pre_handshake(httpd_req_t *request)
 static esp_err_t websocket_post_handshake(httpd_req_t *request)
 {
     const int fd = httpd_req_to_sockfd(request);
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    char origin[KEYVALET_TLS_ORIGIN_MAX];
+    if(httpd_req_get_hdr_value_str(request,"Origin",origin,sizeof(origin))!=ESP_OK
+        ||!keyvalet_tls_allowed_origin(origin)||!keyvalet_readiness_service_connect(fd,origin))return ESP_FAIL;
+#endif
     if (!add_client(fd)) {
+#ifdef CONFIG_KEYVALET_FOUNDATION
+        keyvalet_readiness_service_disconnect(fd);
+#endif
         return ESP_FAIL;
     }
     char welcome[JSON_BUFFER_SIZE];
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    const int length = keyvalet_readiness_service_identity(fd,"welcome",welcome,sizeof(welcome));
+#else
     const int length = build_status_json(welcome, sizeof(welcome), "welcome");
+#endif
     if (length < 0 || (size_t)length >= sizeof(welcome)) {
         remove_client(fd);
         return ESP_FAIL;
@@ -812,23 +894,57 @@ static esp_err_t websocket_handler(httpd_req_t *request)
         free(payload);
         return send_read_only_error(request);
     }
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    if(!frame.final||frame.fragmented){free(payload);return send_read_only_error(request);}
+    cJSON *root = keyvalet_protocol_parse((char *)payload,frame.len);
+#else
     cJSON *root = cJSON_ParseWithLength((char *)payload, frame.len);
+#endif
     if (root == NULL) {
         free(payload);
         return ws_result(request, NULL, false, "MALFORMED_JSON");
     }
     const char *type = json_string(root, "type");
     esp_err_t response;
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    if(type!=NULL&&!strcmp(type,"deauthorization_verify")){
+        char reply[2048];int n=keyvalet_deauthorization_verify_handle(httpd_req_to_sockfd(request),(char*)payload,frame.len,reply,sizeof(reply));
+        if(n<=0||(size_t)n>=sizeof(reply))response=ESP_FAIL;
+        else{httpd_ws_frame_t answer={.final=true,.type=HTTPD_WS_TYPE_TEXT,.payload=(uint8_t*)reply,.len=(size_t)n};response=httpd_ws_send_frame(request,&answer);}
+    }else if(type!=NULL&&!strncmp(type,"admin_",6)){
+        char reply[2048];int n=keyvalet_admin_service_handle(httpd_req_to_sockfd(request),(char*)payload,frame.len,reply,sizeof(reply));
+        if(n<=0||(size_t)n>=sizeof(reply))response=ESP_FAIL;
+        else{httpd_ws_frame_t answer={.final=true,.type=HTTPD_WS_TYPE_TEXT,.payload=(uint8_t*)reply,.len=(size_t)n};response=httpd_ws_send_frame(request,&answer);}
+    }else if (type != NULL && (!strcmp(type,"readiness_begin")||!strcmp(type,"readiness_proof")
+        ||!strcmp(type,"diagnostics_begin")||!strcmp(type,"diagnostics_read"))) {
+        char reply[2048];
+        int n=keyvalet_readiness_service_handle(httpd_req_to_sockfd(request),(char*)payload,frame.len,reply,sizeof(reply));
+        if(n<=0||(size_t)n>=sizeof(reply))response=ESP_FAIL;
+        else {httpd_ws_frame_t answer={.final=true,.type=HTTPD_WS_TYPE_TEXT,.payload=(uint8_t*)reply,.len=(size_t)n};response=httpd_ws_send_frame(request,&answer);}
+    } else
+#endif
     if (type != NULL && strcmp(type, "enroll_begin") == 0) {
         response = handle_enroll_begin(request);
     } else if (type != NULL && strcmp(type, "enroll_complete") == 0) {
         response = handle_enroll_complete(request, root);
     } else if (type != NULL && strcmp(type, "unlock") == 0) {
+#ifdef CONFIG_KEYVALET_RECOVERY_ONLY
+        response = send_read_only_error(request);
+#else
         response = handle_targeted_unlock(request, root);
+#endif
     } else if (type != NULL && strcmp(type, "journal_get") == 0) {
+#ifdef CONFIG_KEYVALET_FOUNDATION
+        if(!keyvalet_readiness_service_authorized(httpd_req_to_sockfd(request)))response=send_read_only_error(request);
+        else
+#endif
         response = handle_journal_get(request, root);
     } else if (type != NULL && strcmp(type, "journal_ack") == 0) {
+#ifdef CONFIG_KEYVALET_FOUNDATION
+        response=ws_result(request,NULL,false,"ADMIN_AUTHORIZATION_REQUIRED");
+#else
         response = handle_journal_ack(request, root);
+#endif
     } else {
         response = send_read_only_error(request);
     }
@@ -864,6 +980,9 @@ static esp_err_t set_console_cors(httpd_req_t *request)
 
 static esp_err_t config_get_handler(httpd_req_t *request)
 {
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    return httpd_resp_send_err(request,HTTPD_403_FORBIDDEN,"verified WSS diagnostics required");
+#endif
     if (set_console_cors(request) != ESP_OK)
         return httpd_resp_send_err(request, HTTPD_403_FORBIDDEN,
                                    "origin not permitted");
@@ -1127,6 +1246,9 @@ static void async_send_complete(esp_err_t result, int fd, void *argument)
 
 static void send_event_to_client(httpd_handle_t server, int fd, const char *json)
 {
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    if(!keyvalet_readiness_service_authorized(fd))return;
+#endif
     async_send_context_t *context = calloc(1, sizeof(*context));
     if (context == NULL) {
         ESP_LOGW(TAG, "Dropped live notification for fd=%d: no memory", fd);
@@ -1191,12 +1313,12 @@ static void broadcast_record(const keyvalet_journal_record_t *record)
 
 static bool stop_server(void)
 {
+    keyvalet_readiness_service_revoke();
     if (!s_server) return true;
     if (httpd_ssl_stop(s_server) != ESP_OK) return false;
     atomic_store(&s_listening, false);
     s_server = NULL;
     keyvalet_tls_credentials_free(s_credentials); s_credentials = NULL;
-    keyvalet_connectivity_indicator_set_clients(0);
     return true;
 }
 
@@ -1229,15 +1351,19 @@ static void web_worker_task(void *context)
     (void)context;
     while (true) {
         (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(250));
+#ifdef CONFIG_KEYVALET_FOUNDATION
+        keyvalet_maintenance_tick();
+#endif
         keyvalet_tls_status_t tls; keyvalet_tls_status_get(&tls);
         const bool should_run = atomic_load(&s_network_available) && tls.ready;
-        const bool activate = atomic_load(&s_activate_requested);
+        const bool lan_activation=keyvalet_maintenance_tls_pending();
+        const bool activate = atomic_load(&s_activate_requested)||lan_activation;
         bool maintenance = false;
-        if ((activate || (!should_run && s_server)) && keyvalet_lock_maintenance_begin() == ESP_OK) {
+        if ((activate || (!should_run && s_server)) && (lan_activation || keyvalet_lock_maintenance_begin() == ESP_OK)) {
             maintenance = true;
             const bool stopped = stop_server();
             if (activate) {
-                const esp_err_t result = stopped ? keyvalet_tls_activate() : ESP_FAIL;
+                const esp_err_t result = stopped ? (lan_activation?keyvalet_maintenance_tls_handoff():keyvalet_tls_activate()) : ESP_FAIL;
                 atomic_store(&s_activation_result, result == ESP_OK ? 1 : -1);
                 atomic_store(&s_activate_requested, false);
                 keyvalet_tls_status_get(&tls);
@@ -1249,10 +1375,19 @@ static void web_worker_task(void *context)
                 const esp_err_t result = start_server();
                 if (result != ESP_OK) {
                     ESP_LOGE(TAG, "Unable to start local server: %s", esp_err_to_name(result));
+                    if(lan_activation)atomic_store(&s_activation_result,-1);
+                    if(lan_activation&&keyvalet_maintenance_tls_restore()==ESP_OK){
+                        keyvalet_tls_status_get(&tls);
+                        if(tls.ready&&start_server()!=ESP_OK)ESP_LOGE(TAG,"Prior TLS listener restore failed; physical recovery required");
+                    }
                 }
             }
         }
         if (maintenance) keyvalet_lock_maintenance_end();
+        if(lan_activation&&maintenance)keyvalet_maintenance_tls_done(s_server!=NULL&&atomic_load(&s_activation_result)>0);
+#ifdef CONFIG_KEYVALET_FOUNDATION
+        if(should_run)keyvalet_admin_service_connected();
+#endif
         if (s_server && esp_timer_get_time() - s_last_ping >= 15000000) {
             if (httpd_queue_work(s_server, websocket_liveness, NULL) == ESP_OK) s_last_ping = esp_timer_get_time();
         }
@@ -1269,6 +1404,12 @@ esp_err_t keyvalet_web_server_init(void)
     if (s_worker_task != NULL) {
         return ESP_ERR_INVALID_STATE;
     }
+    if(keyvalet_readiness_service_init()!=ESP_OK)return ESP_ERR_NO_MEM;
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    if(keyvalet_deauthorization_verify_init()!=ESP_OK)return ESP_ERR_NO_MEM;
+    esp_err_t admin=keyvalet_admin_service_init();
+    if(admin!=ESP_OK)ESP_LOGE(TAG,"Administrative mutations fail closed: %s",esp_err_to_name(admin));
+#endif
     s_client_lock = xSemaphoreCreateMutex();
     s_event_queue = xQueueCreate(EVENT_QUEUE_LENGTH,
                                  sizeof(keyvalet_journal_record_t));
@@ -1286,6 +1427,9 @@ esp_err_t keyvalet_web_server_init(void)
 esp_err_t keyvalet_web_server_request_tls_activation(void)
 {
     if (!s_worker_task) return ESP_ERR_INVALID_STATE;
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    if(keyvalet_maintenance_tls_pending()||!keyvalet_maintenance_operational_safe())return ESP_ERR_INVALID_STATE;
+#endif
     keyvalet_tls_status_t status; keyvalet_tls_status_get(&status);
     bool expected = false;
     if (!status.candidate || !status.writable || !atomic_compare_exchange_strong(&s_activate_requested, &expected, true))
@@ -1294,15 +1438,16 @@ esp_err_t keyvalet_web_server_request_tls_activation(void)
     xTaskNotifyGive(s_worker_task); return ESP_OK;
 }
 
-bool keyvalet_web_server_tls_activation_pending(void) { return atomic_load(&s_activate_requested); }
+bool keyvalet_web_server_tls_activation_pending(void) { return atomic_load(&s_activate_requested)||keyvalet_maintenance_tls_pending(); }
 const char *keyvalet_web_server_tls_activation_state(void)
 {
-    return atomic_load(&s_activate_requested) ? "PENDING" : atomic_load(&s_activation_result) > 0 ? "ACTIVATED" :
+    return keyvalet_web_server_tls_activation_pending() ? "PENDING" : atomic_load(&s_activation_result) > 0 ? "ACTIVATED" :
         atomic_load(&s_activation_result) < 0 ? "FAILED" : "IDLE";
 }
 
 void keyvalet_web_server_set_network_available(bool available)
 {
+    keyvalet_readiness_service_network(available);
     atomic_store(&s_network_available, available);
     if (s_worker_task != NULL) {
         xTaskNotifyGive(s_worker_task);

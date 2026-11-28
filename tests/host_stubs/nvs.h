@@ -3,6 +3,8 @@
 #include "esp_err.h"
 typedef unsigned nvs_handle_t;
 #define NVS_READWRITE 1
+#define NVS_READONLY 0
+void nvs_close(nvs_handle_t handle);
 esp_err_t nvs_open(const char *name, int mode, nvs_handle_t *handle);
 esp_err_t nvs_open_from_partition(const char *partition, const char *name,
     int mode, nvs_handle_t *handle);

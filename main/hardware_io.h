@@ -13,6 +13,8 @@ void keyvalet_lock_flash_end(void);
 /* Nonblocking, short transport transition. Rejects ACTIVE/RESERVED and inhibits
  * new pulses without holding the output mutex across server shutdown. */
 esp_err_t keyvalet_lock_maintenance_begin(void);
+/* After administrative authorization only: cancel RESERVED, never ACTIVE. */
+esp_err_t keyvalet_lock_configuration_begin(void);
 void keyvalet_lock_maintenance_end(void);
 
 typedef struct {

@@ -8,6 +8,7 @@
 #include "config_contract.h"
 #include "journal_sync_contract.h"
 #include "unlock_contract.h"
+#include "lifecycle.h"
 
 #define KEYVALET_CHALLENGE_HEX_LENGTH 64U
 #define KEYVALET_PUBLIC_KEY_HEX_LENGTH 130U
@@ -32,6 +33,21 @@ typedef struct {
 esp_err_t keyvalet_security_init(void);
 bool keyvalet_security_is_enrolled(void);
 bool keyvalet_security_is_available(void);
+bool keyvalet_security_lifecycle_get(keyvalet_lifecycle_t *state);
+/* Narrow read-only evidence boundary: exact durable, healthy tombstone only.
+ * Does not repair storage, reload uncertain state or authorize administration. */
+esp_err_t keyvalet_security_deauthorization_read(keyvalet_lifecycle_t *,uint8_t record_sha256[32]);
+/* ADMIN service only: verify current authority/CAS identity and durably consume
+ * replay before mutation. Never enables the deferred operational command API. */
+esp_err_t keyvalet_security_admin_consume(const keyvalet_lifecycle_t *,const char *operation_id,
+    const char *challenge,const char *canonical,const char *signature,int64_t issued_at,int64_t expires_at);
+esp_err_t keyvalet_security_admin_cas(const keyvalet_lifecycle_t *expected,
+    const keyvalet_lifecycle_t *proposed,const char *consumed_operation_id);
+keyvalet_trust_storage_t keyvalet_security_trust_storage(void);
+esp_err_t keyvalet_security_create_lifecycle(const keyvalet_lifecycle_t *state,
+    keyvalet_fresh_authorizer_t authorize, void *context);
+esp_err_t keyvalet_security_migrate_lifecycle(const keyvalet_lifecycle_t *state,
+    keyvalet_migration_authorizer_t authorize, void *context);
 /* Only the physically protected USB receiver may call this first-use operation.
  * No NVS write; candidate expires in at most 300 seconds or on enrollment failure. */
 esp_err_t keyvalet_security_stage_enrollment_key(const char *public_key_hex,

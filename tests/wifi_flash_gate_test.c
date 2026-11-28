@@ -90,4 +90,5 @@ int main(void)
         assert(!pthread_join(competitor,NULL) && atomic_load(&competitor_finished));
     }
     puts("Flash/transport gate passed: both channels, ACTIVE/RESERVED exclusion, maintenance inhibition, 350ms pulses, competing writes/actuation");
+    return 0;
 }

@@ -1,5 +1,20 @@
 # Communication Protocol
 
+The M6 [ADMIN-V1 lifecycle pass](M6_ADMIN_LIFECYCLE.md) implements the strict
+operation-specific administrative challenge/proof domain, verified mutations,
+independent disabled-device maintenance and narrow current-authority USB recovery.
+These are separate from READINESS and do not expose an operational unlock path.
+
+The M6 [channel/journal foundation](M6_CHANNELS_JOURNAL.md) defines CONFIG-V4,
+epoch-aware journal reads/events and internal ACK-V2. CONFIG/ACK administrative
+transports remain disabled; M5 wire formats below are not silently reinterpreted.
+
+M6/v0.6.0 normal/recovery images use [READINESS-V1 and DIAGNOSTICS-V1](M6_READINESS_DIAGNOSTICS.md)
+for connection-bound authenticated readiness, minimal pre-authentication identity,
+READY-only diagnostics/journal reads and physical LED semantics. This supersedes
+the experimental M5 status/admission assumptions below for M6. The new exchange
+does not enable lock commands or add a policy-enable transition.
+
 Acceptance boundary: M10 production passed the operator's esptool factory
 installation, USB Improv commissioning, USB-staged/button-gated ENROLL-V1 proof,
 and separate both-slot app replacement. Enrollment and automatic retrieval of

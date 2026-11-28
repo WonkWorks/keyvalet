@@ -3,6 +3,11 @@
 #include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include "mbedtls/sha256.h"
+#include "security.h"
+#include "sdkconfig.h"
 
 #include "esp_log.h"
 #include "esp_partition.h"
@@ -28,6 +33,49 @@ static bool s_heartbeat_started;
 static uint64_t s_max_append_us, s_max_erase_us;
 static keyvalet_journal_commit_listener_t s_commit_listener;
 static void *s_commit_listener_context;
+#ifdef CONFIG_KEYVALET_FOUNDATION
+static keyvalet_history_t s_history;
+static bool s_history_healthy;
+static atomic_uint s_queue_loss,s_append_loss;
+static uint32_t s_queue_flushed,s_append_flushed;
+/* Serialized by journal lock. One aggregate NVS key, verified after commit.
+ * An ambiguous write latches unhealthy: no retry from stale RAM. */
+static bool history_store(keyvalet_history_t *next)
+{
+    uint8_t raw[96],check[96];size_t n=sizeof(check);
+    if(!s_history_healthy||s_history.revision==UINT64_MAX)return false;
+    next->revision=s_history.revision+1;
+    if(!keyvalet_history_encode(next,raw))return false;
+    esp_err_t e=keyvalet_lock_flash_begin();
+    if(e!=ESP_OK)return false;
+    e=nvs_set_blob(s_metadata_nvs,"history_v2",raw,sizeof(raw));
+    if(e==ESP_OK)e=nvs_commit(s_metadata_nvs);
+    if(e==ESP_OK)e=nvs_get_blob(s_metadata_nvs,"history_v2",check,&n);
+    keyvalet_lock_flash_end();
+    if(e!=ESP_OK||n!=96||memcmp(raw,check,96)){s_history_healthy=false;return false;}
+    s_history=*next;return true;
+}
+static void history_load(void)
+{
+    uint8_t raw[96];size_t n=sizeof(raw);esp_err_t e=nvs_get_blob(s_metadata_nvs,"history_v2",raw,&n);
+    if(e==ESP_ERR_NVS_NOT_FOUND){
+        /* An unbound metadata record is not a new history identity. Incomplete
+         * pre-M6 capture coverage is explicit, including powered-off intervals. */
+        s_history=(keyvalet_history_t){.coverage_unknown=true};s_history_healthy=true;
+        keyvalet_history_t initial=s_history;(void)history_store(&initial);
+    }else s_history_healthy=e==ESP_OK&&keyvalet_history_decode(raw,n,&s_history);
+    /* Corrupt metadata is NEVER recreated and never replaces an epoch. */
+}
+static void saturating_increment(atomic_uint *n){unsigned old=atomic_load(n);while(old!=UINT32_MAX&&!atomic_compare_exchange_weak(n,&old,old+1)){} }
+#endif
+void keyvalet_journal_capture_lost(bool queue_overflow)
+{
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    saturating_increment(queue_overflow?&s_queue_loss:&s_append_loss);
+#else
+    (void)queue_overflow;
+#endif
+}
 
 static uint64_t uptime_ms(void)
 {
@@ -103,6 +151,9 @@ esp_err_t keyvalet_journal_init(void)
         return ESP_ERR_INVALID_STATE;
     }
     s_partition = partition;
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    history_load();
+#endif
     ESP_LOGI(TAG, "Circular journal recovered: capacity=%u retained=%u "
              "oldest=%" PRIu64 " latest=%" PRIu64 " produced=%" PRIu64,
              (unsigned)(s_ring.sector_count * 64U), (unsigned)s_ring.valid_count,
@@ -112,6 +163,12 @@ esp_err_t keyvalet_journal_init(void)
 
 esp_err_t keyvalet_journal_append(keyvalet_event_type_t type, uint16_t flags,
                                   uint32_t detail)
+{
+    int64_t utc=0;bool valid=keyvalet_time_get_utc(&utc);
+    return keyvalet_journal_append_observed(type,flags,detail,uptime_ms(),utc,valid,0);
+}
+esp_err_t keyvalet_journal_append_observed(keyvalet_event_type_t type,uint16_t flags,uint32_t detail,
+    uint64_t observed_ms,int64_t utc,bool valid,uint64_t revision)
 {
     if (s_partition == NULL || s_lock == NULL) return ESP_ERR_INVALID_STATE;
     xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -125,13 +182,13 @@ esp_err_t keyvalet_journal_append(keyvalet_event_type_t type, uint16_t flags,
     }
     const int64_t start = esp_timer_get_time();
     keyvalet_journal_record_t record = {
-        .uptime_ms = uptime_ms(),
+        .uptime_ms = observed_ms,
         .type = type,
         .flags = flags & ~KEYVALET_EVENT_FLAG_WALL_TIME_VALID,
         .detail = detail,
     };
-    int64_t utc;
-    if (keyvalet_time_get_utc(&utc)) {
+    for(unsigned i=0;i<8;i++)record.metadata[i]=(uint8_t)(revision>>(i*8));
+    if (valid) {
         record.wall_time_s = utc;
         record.flags |= KEYVALET_EVENT_FLAG_WALL_TIME_VALID;
     }
@@ -182,6 +239,119 @@ static void stats_locked(keyvalet_journal_stats_t *stats)
         .health = s_ring.failed ? KEYVALET_JOURNAL_UNAVAILABLE :
                   gaps ? KEYVALET_JOURNAL_DEGRADED : KEYVALET_JOURNAL_HEALTHY,
     };
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    stats->history=s_history;stats->history_healthy=s_history_healthy;
+    unsigned q=atomic_load(&s_queue_loss),a=atomic_load(&s_append_loss);
+    stats->loss_durable=s_history_healthy&&q==s_queue_flushed&&a==s_append_flushed;
+    stats->history.queue_loss=keyvalet_history_add(s_history.queue_loss,q-s_queue_flushed);
+    stats->history.append_loss=keyvalet_history_add(s_history.append_loss,a-s_append_flushed);
+    stats->history.degraded|=q||a||!s_history_healthy;
+#endif
+}
+
+esp_err_t keyvalet_journal_flush_loss(void)
+{
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    if(!s_partition||!s_lock)return ESP_ERR_INVALID_STATE;
+    xSemaphoreTake(s_lock,portMAX_DELAY);
+    unsigned q=atomic_load(&s_queue_loss),a=atomic_load(&s_append_loss);
+    keyvalet_history_t next=s_history;
+    next.queue_loss=keyvalet_history_add(next.queue_loss,q-s_queue_flushed);
+    next.append_loss=keyvalet_history_add(next.append_loss,a-s_append_flushed);
+    next.degraded|=q||a;
+    if((q!=s_queue_flushed||a!=s_append_flushed)&&!history_store(&next)){xSemaphoreGive(s_lock);return ESP_FAIL;}
+    s_queue_flushed=q;s_append_flushed=a;
+    /* At most two summary records per flush, cumulative totals in metadata.
+     * Recovery may duplicate a summary after append-before-watermark power cut;
+     * consumers must use the cumulative value, not sum duplicate events. */
+    bool ok=s_history_healthy;
+    for(unsigned i=0;i<2&&ok;i++){
+        uint64_t total=i?s_history.append_loss:s_history.queue_loss;
+        uint64_t summarized=i?s_history.append_summarized:s_history.queue_summarized;
+        if(total==summarized)continue;
+        if(keyvalet_lock_flash_begin()!=ESP_OK){ok=false;break;}
+        keyvalet_journal_record_t r={.type=i?KEYVALET_EVENT_APPEND_CAPTURE_LOSS:KEYVALET_EVENT_QUEUE_CAPTURE_LOSS,.uptime_ms=uptime_ms()};
+        for(unsigned k=0;k<8;k++)r.metadata[k]=(uint8_t)(total>>(k*8));
+        ok=keyvalet_journal_ring_append(&s_ring,&r);keyvalet_lock_flash_end();
+        if(ok){next=s_history;if(i)next.append_summarized=total;else next.queue_summarized=total;ok=history_store(&next);}
+    }
+    xSemaphoreGive(s_lock);return ok?ESP_OK:ESP_FAIL;
+#else
+    return ESP_ERR_NOT_ALLOWED;
+#endif
+}
+esp_err_t keyvalet_journal_bind_epoch(const uint8_t epoch[16],uint64_t produced,
+    keyvalet_history_authorizer_t authorize,void *context)
+{
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    if(!epoch||!authorize||!s_partition)return ESP_ERR_INVALID_ARG;
+    xSemaphoreTake(s_lock,portMAX_DELAY);esp_err_t result=ESP_ERR_INVALID_STATE;
+    keyvalet_history_t next=s_history;memcpy(next.epoch,epoch,16);
+    if(!s_history_healthy||keyvalet_history_bound(&s_history)||!keyvalet_history_bound(&next)||s_ring.failed||produced!=s_ring.next_sequence-1)goto done;
+    nvs_handle_t old;uint64_t ack=0;
+    if(nvs_open("keyvalet_sync",NVS_READONLY,&old)!=ESP_OK)goto done;
+    keyvalet_journal_cursor_blob_t blob;size_t n=sizeof(blob);esp_err_t e=nvs_get_blob(old,"cursor_v1",&blob,&n);nvs_close(old);
+    if(e!=ESP_ERR_NVS_NOT_FOUND&&(e!=ESP_OK||n!=sizeof(blob)||!keyvalet_journal_cursor_decode(&blob,&ack)))goto done;
+    if(ack>produced)goto done;
+    /* Full raw partition witness, not just the retained range or latest record. */
+    uint8_t bytes[512],digest[32];mbedtls_sha256_context hash;mbedtls_sha256_init(&hash);mbedtls_sha256_starts(&hash,0);bool read=true;
+    for(size_t off=0;off<s_partition->size;off+=sizeof(bytes)){
+        if(esp_partition_read(s_partition,off,bytes,sizeof(bytes))!=ESP_OK||mbedtls_sha256_update(&hash,bytes,sizeof(bytes))!=0){read=false;break;}
+    }
+    if(mbedtls_sha256_finish(&hash,digest)!=0)read=false;
+    mbedtls_sha256_free(&hash);
+    if(!read||!authorize(epoch,digest,produced,ack,context)){result=ESP_ERR_NOT_ALLOWED;goto done;}
+    next.ack=ack;result=history_store(&next)?ESP_OK:ESP_FAIL;
+done:xSemaphoreGive(s_lock);return result;
+#else
+    (void)epoch;(void)produced;(void)authorize;(void)context;return ESP_ERR_NOT_ALLOWED;
+#endif
+}
+esp_err_t keyvalet_journal_binding_witness(uint8_t digest[32],uint64_t *produced,uint64_t *legacy_ack){
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    if(!s_partition||!digest||!produced||!legacy_ack)return ESP_ERR_INVALID_ARG;
+    xSemaphoreTake(s_lock,portMAX_DELAY);esp_err_t e=ESP_ERR_INVALID_STATE;
+    if(!s_history_healthy||s_ring.failed||keyvalet_history_bound(&s_history))goto witness_done;
+    nvs_handle_t old;uint64_t ack=0;if(nvs_open("keyvalet_sync",NVS_READONLY,&old)!=ESP_OK)goto witness_done;
+    keyvalet_journal_cursor_blob_t blob;size_t n=sizeof(blob);e=nvs_get_blob(old,"cursor_v1",&blob,&n);nvs_close(old);
+    if(e!=ESP_ERR_NVS_NOT_FOUND&&(e!=ESP_OK||n!=sizeof(blob)||!keyvalet_journal_cursor_decode(&blob,&ack))){e=ESP_ERR_INVALID_CRC;goto witness_done;}
+    if(ack>=s_ring.next_sequence){e=ESP_ERR_INVALID_STATE;goto witness_done;}
+    uint8_t bytes[512];mbedtls_sha256_context hash;mbedtls_sha256_init(&hash);bool ok=!mbedtls_sha256_starts(&hash,0);
+    for(size_t off=0;ok&&off<s_partition->size;off+=sizeof(bytes))ok=esp_partition_read(s_partition,off,bytes,sizeof(bytes))==ESP_OK&&!mbedtls_sha256_update(&hash,bytes,sizeof(bytes));
+    if(ok)ok=!mbedtls_sha256_finish(&hash,digest);
+    mbedtls_sha256_free(&hash);e=ok?ESP_OK:ESP_FAIL;
+    if(ok){*produced=s_ring.next_sequence-1;*legacy_ack=ack;}
+witness_done:xSemaphoreGive(s_lock);return e;
+#else
+    (void)digest;(void)produced;(void)legacy_ack;return ESP_ERR_NOT_ALLOWED;
+#endif
+}
+esp_err_t keyvalet_journal_ack_v2(const keyvalet_admin_operation_t *op,keyvalet_admin_verifier_t verify,void *context)
+{
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    if(!op||!op->ack||!verify||!s_partition)return ESP_ERR_NOT_ALLOWED;
+    xSemaphoreTake(s_lock,portMAX_DELAY);esp_err_t e=ESP_ERR_INVALID_STATE;
+    char epoch[33];for(unsigned i=0;i<16;i++)snprintf(epoch+i*2,3,"%02x",s_history.epoch[i]);
+    keyvalet_lifecycle_t lc;int64_t utc;
+    if(!s_history_healthy||!keyvalet_history_bound(&s_history)||strcmp(op->journal_epoch,epoch)||s_ring.failed||op->cursor<s_history.ack||op->cursor>=s_ring.next_sequence)goto ack_done;
+    if(!keyvalet_security_lifecycle_get(&lc)||!keyvalet_time_get_utc(&utc)||!keyvalet_admin_authorize(op,&lc,utc,verify,context)){e=ESP_ERR_NOT_ALLOWED;goto ack_done;}
+    if(op->cursor==s_history.ack){e=ESP_OK;goto ack_done;}
+    keyvalet_history_t next=s_history;next.ack=op->cursor;e=history_store(&next)?ESP_OK:ESP_FAIL;
+ack_done:xSemaphoreGive(s_lock);return e;
+#else
+    (void)op;(void)verify;(void)context;return ESP_ERR_NOT_ALLOWED;
+#endif
+}
+esp_err_t keyvalet_journal_read_epoch(const uint8_t epoch[16],uint64_t start,keyvalet_journal_record_t *records,size_t capacity,size_t *count,uint64_t *next,bool *more,uint64_t *gs,uint64_t *ge,keyvalet_journal_stats_t *stats)
+{
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    /* Epoch is immutable once bound; corruption never falls back to V1. */
+    keyvalet_journal_stats_t state;
+    if(!epoch||keyvalet_journal_get_stats(&state)!=ESP_OK||!state.history_healthy||!keyvalet_history_bound(&state.history)||memcmp(epoch,state.history.epoch,16))return ESP_ERR_INVALID_STATE;
+    return keyvalet_journal_read_batch(start,records,capacity,count,next,more,gs,ge,stats);
+#else
+    (void)epoch;(void)start;(void)records;(void)capacity;(void)count;(void)next;(void)more;(void)gs;(void)ge;(void)stats;return ESP_ERR_NOT_ALLOWED;
+#endif
 }
 
 esp_err_t keyvalet_journal_get_stats(keyvalet_journal_stats_t *stats)
@@ -277,6 +447,9 @@ static void heartbeat_task(void *context)
     uint64_t next_heartbeat_ms = uptime_ms() + HEARTBEAT_INTERVAL_MS;
     while (true) {
         vTaskDelay(pdMS_TO_TICKS(60000));
+#ifdef CONFIG_KEYVALET_FOUNDATION
+        (void)keyvalet_journal_flush_loss();
+#endif
         const uint64_t now = uptime_ms();
         if (now >= next_heartbeat_ms) {
             esp_err_t result = keyvalet_journal_append(KEYVALET_EVENT_HEARTBEAT, 0, 0);

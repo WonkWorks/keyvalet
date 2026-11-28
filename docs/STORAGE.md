@@ -1,5 +1,25 @@
 # Canonical first-release storage
 
+M6 [ADMIN persistence](M6_ADMIN_LIFECYCLE.md) retains lifecycle schema 2 and adds
+an eight-slot verified intent/result ledger in `replay_nvs/admin_v1`. Core state,
+replay consumption and receipts are ordered and explicitly reconciled after
+interruption; they are not treated as a multi-key atomic transaction.
+
+M6 [channel/journal hardening](M6_CHANNELS_JOURNAL.md) adds the explicit 48-byte
+schema-5 settings aggregate and 96-byte journal-history metadata. Schema-4
+settings are evaluated read-only until authorized channel approval. Existing
+populated journal data is preserved; its epoch is bound only with explicit
+verified treatment. M5 descriptions below do not authorize reset or inference
+of installed channels.
+
+**M6/v0.6.0 policy:** the commissioned-identity preservation and lifecycle
+foundation in [M6_FOUNDATION.md](M6_FOUNDATION.md) supersedes the M5 trust policy
+below for both M6 variants. The 104-byte trust record is one-time explicit import
+input only; the 512-byte lifecycle aggregate is authoritative after adoption.
+TLS schema 1 and Wi-Fi schema 1 are retained unchanged. M5 is not a supported
+operational rollback target. The remaining table records experimental baseline
+formats, not a promise of ongoing M5 compatibility or authorization to reset data.
+
 KeyValet v0.4.2 is the first product, not a successor maintaining development
 data compatibility. Each store has exactly one reader. Superseded blobs and
 append-only journals are rejected, never migrated, adopted, or silently erased.

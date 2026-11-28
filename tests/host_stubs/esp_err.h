@@ -14,5 +14,6 @@ typedef int esp_err_t;
 #define ESP_ERR_NVS_INVALID_LENGTH 10
 #define ESP_ERR_NOT_ALLOWED 11
 #define ESP_ERR_INVALID_RESPONSE 12
+#define ESP_ERR_NOT_FINISHED 13
 static inline const char *esp_err_to_name(esp_err_t error)
 { (void)error; return "host-error"; }

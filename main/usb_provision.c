@@ -17,6 +17,7 @@
 #include "security.h"
 #include "tls_identity.h"
 #include "tls_usb.h"
+#include "admin_usb.h"
 #ifdef CONFIG_KEYVALET_DIAGNOSTICS
 #include "diagnostic_console.h"
 #endif
@@ -109,6 +110,9 @@ static void handle_improv(const uint8_t *bytes)
         single_byte(2, 1); return;
     }
     const uint8_t command = payload[0];
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    if(command==KEYVALET_ADMIN_USB_RPC){if(!keyvalet_admin_usb_handle(payload+2,length-2,tls_reply))single_byte(2,1);return;}
+#endif
     if (command == KEYVALET_TLS_USB_RPC) {
         if (!keyvalet_tls_usb_handle(payload + 2, length - 2, tls_reply)) single_byte(2, 1);
         return;
@@ -188,6 +192,9 @@ static void usb_task(void *context)
         uint8_t byte;
         if (usb_serial_jtag_read_bytes(&byte, 1, pdMS_TO_TICKS(100)) <= 0) {
             keyvalet_tls_usb_expire();
+#ifdef CONFIG_KEYVALET_FOUNDATION
+            keyvalet_admin_usb_expire();
+#endif
             if (parser.used && esp_timer_get_time() / 1000 - parser.last_byte_ms > 1000)
                 memset(&parser, 0, sizeof(parser));
             continue;

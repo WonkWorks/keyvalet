@@ -1,5 +1,17 @@
 menu "KeyValet configuration"
 
+    config KEYVALET_FOUNDATION
+        bool "M6 inhibited upgrade/storage foundation"
+        default n
+        help
+            All operational authorization remains inhibited. Migration and OTA
+            selection have no external authorization/transfer endpoint in M6.
+
+    config KEYVALET_RECOVERY_ONLY
+        bool "Production recovery-only image (no actuation code)"
+        depends on KEYVALET_FOUNDATION
+        default n
+
     config KEYVALET_LOCK_RECOVERY_MS
         int "Lock recovery interval (ms)"
         range 100 10000
@@ -11,6 +23,7 @@ menu "KeyValet configuration"
 
     config KEYVALET_DIAGNOSTICS
         bool "Enable development USB hardware-test commands"
+        depends on !KEYVALET_FOUNDATION && !KEYVALET_RECOVERY_ONLY
         default n
         help
             Enables the deliberately formatted USB Serial/JTAG command

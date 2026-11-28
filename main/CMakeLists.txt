@@ -1,9 +1,27 @@
 set(keyvalet_sources
     "app_main.c"
+    "lifecycle.c"
+    "bootstrap.c"
+    "protocol_json.c"
+    "readiness.c"
+    "readiness_service.c"
+    "diagnostic_snapshot.c"
+    "device_diagnostics.c"
+    "connectivity_state.c"
     "audio_sequence.c"
     "security.c"
     "settings.c"
     "settings_schema.c"
+    "settings_format.c"
+    "admin_contract.c"
+    "admin_protocol.c"
+    "admin_store.c"
+    "admin_service.c"
+    "admin_usb.c"
+    "deauthorization_verify.c"
+    "maintenance.c"
+    "maintenance_manifest.c"
+    "journal_history.c"
     "build_identity.c"
     "connectivity_indicator.c"
     "config_contract.c"
@@ -37,6 +55,7 @@ set(keyvalet_sources
 set(keyvalet_private_dependencies
     esp_app_format
     app_update
+    bootloader_support
     esp_driver_gpio
     esp_driver_ledc
     esp_driver_usb_serial_jtag
@@ -54,7 +73,12 @@ set(keyvalet_private_dependencies
     spi_flash
     vfs)
 
-if(CONFIG_KEYVALET_DIAGNOSTICS)
+if(CONFIG_KEYVALET_RECOVERY_ONLY)
+    if(CONFIG_KEYVALET_DIAGNOSTICS)
+        message(FATAL_ERROR "Recovery may not include diagnostics")
+    endif()
+    set(keyvalet_build_variant "recovery")
+elseif(CONFIG_KEYVALET_DIAGNOSTICS)
     set(keyvalet_build_variant "diagnostic")
     list(APPEND keyvalet_sources
          "diagnostic_console.c"

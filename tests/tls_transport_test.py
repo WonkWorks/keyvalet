@@ -58,13 +58,12 @@ static const char *TAG="test";
 static void *s_client_lock=(void*)1;
 static int s_client_fds[4];
 static int64_t s_last_rx[4];
-static size_t s_client_count, indicated;
+static size_t s_client_count;
 static int64_t clock_us;
 static unsigned closed;
 static int xSemaphoreTake(void *lock,unsigned timeout){return 1;}
 static int xSemaphoreGive(void *lock){return 1;}
 static int64_t esp_timer_get_time(void){return clock_us;}
-static void keyvalet_connectivity_indicator_set_clients(size_t count){indicated=count;}
 static int close(int fd){++closed;return 0;}
 static size_t httpd_req_get_hdr_value_len(httpd_req_t *r,const char *header){return r->origin?strlen(r->origin):0;}
 static esp_err_t httpd_req_get_hdr_value_str(httpd_req_t *r,const char *header,char *out,size_t size){snprintf(out,size,"%s",r->origin);return ESP_OK;}
@@ -95,13 +94,13 @@ static int httpd_sess_trigger_close(void *server,int fd){session_closed(server,f
 int main(void){
     httpd_req_t request={.origin="https://staff.example.com"};
     for(int i=0;i<4;++i){assert(websocket_pre_handshake(&request)==ESP_OK);assert(add_client(10+i));}
-    assert(indicated==4 && keyvalet_web_server_client_count()==4);
+    assert(keyvalet_web_server_client_count()==4);
     assert(add_client(10) && !add_client(99));
     assert(websocket_pre_handshake(&request)!=ESP_OK);
-    session_closed(NULL,11);assert(indicated==3 && closed==1);
+    session_closed(NULL,11);assert(keyvalet_web_server_client_count()==3 && closed==1);
     assert(websocket_pre_handshake(&request)==ESP_OK && add_client(99));
     session_closed(NULL,10);session_closed(NULL,12);session_closed(NULL,13);session_closed(NULL,99);
-    assert(indicated==0 && keyvalet_web_server_client_count()==0);
+    assert(keyvalet_web_server_client_count()==0);
     const char *bad[]={NULL,"null","https://evil.example.com","https://staff.example.com.evil","http://staff.example.com"};
     for(unsigned i=0;i<sizeof(bad)/sizeof(*bad);++i){request.origin=bad[i];assert(set_console_cors(&request)!=ESP_OK);assert(websocket_pre_handshake(&request)!=ESP_OK);}
     request.origin="https://staff.example.com";assert(set_console_cors(&request)==ESP_OK);
@@ -109,9 +108,9 @@ int main(void){
     ready=false;assert(set_console_cors(&request)!=ESP_OK && websocket_pre_handshake(&request)!=ESP_OK);
     for(int i=0;i<4;++i)assert(add_client(10+i));
     clock_us=15000000;websocket_liveness(NULL);assert(pings==4 && s_client_count==4);
-    clock_us=61000000;s_last_rx[0]=clock_us;websocket_liveness(NULL);assert(s_client_count==1 && indicated==1);
-    clock_us=122000000;websocket_liveness(NULL);assert(s_client_count==0 && indicated==0);
-    puts("PASS: actual HTTPS/WSS Origins/expiry, fixed four-client admission, cleanup/re-admission/LED counts, PING/idle/dead-session reclamation");
+    clock_us=61000000;s_last_rx[0]=clock_us;websocket_liveness(NULL);assert(s_client_count==1);
+    clock_us=122000000;websocket_liveness(NULL);assert(s_client_count==0);
+    puts("PASS: actual HTTPS/WSS Origins/expiry, fixed four-client admission, cleanup/re-admission, PING/idle/dead-session reclamation (READY LED tested separately)");
 }
 ''', "admission", temporary)
         allocation = section(vendor, "static esp_err_t httpd_ssl_open", "/**\n * Free a global SSL context") if "/**\n * Free a global SSL context" in vendor else section(vendor, "static esp_err_t httpd_ssl_open", "static void free_secure_context")

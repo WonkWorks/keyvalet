@@ -1,4 +1,10 @@
 #include "security.h"
+#include "sdkconfig.h"
+#ifdef CONFIG_KEYVALET_FOUNDATION
+#include "bootstrap.h"
+#include "hardware_io.h"
+#include "settings.h"
+#endif
 
 #include <ctype.h>
 #include <inttypes.h>
@@ -52,6 +58,23 @@ static nvs_handle_t s_nvs;
 static trust_blob_t s_trust;
 static keyvalet_replay_window_t s_replay;
 static bool s_enrolled;
+#ifdef CONFIG_KEYVALET_FOUNDATION
+static keyvalet_lifecycle_t s_lifecycle;
+static bool s_lifecycle_loaded;
+static bool s_admin_consumed;
+static char s_admin_operation[33];
+static uint8_t s_admin_before[32];
+static keyvalet_trust_storage_t s_trust_storage;
+
+static esp_err_t hardware_uid(char uid[22])
+{
+    uint8_t mac[6];
+    esp_err_t e=esp_read_mac(mac,ESP_MAC_WIFI_STA);
+    if(e!=ESP_OK)return e;
+    snprintf(uid,22,"keyvalet-%02x%02x%02x%02x%02x%02x",mac[0],mac[1],mac[2],mac[3],mac[4],mac[5]);
+    return ESP_OK;
+}
+#endif
 static int64_t s_pairing_deadline_us;
 static uint8_t s_challenge[32];
 static int64_t s_challenge_deadline_us;
@@ -207,6 +230,17 @@ static bool pairing_active_locked(void)
 
 static esp_err_t load_state(void)
 {
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    char uid[22];
+    ESP_RETURN_ON_ERROR(hardware_uid(uid),TAG,"Unable to derive full trust identity");
+    esp_err_t e=keyvalet_lifecycle_read(s_nvs,uid,&s_trust_storage,&s_lifecycle);
+    if(e!=ESP_OK)return e;
+    s_lifecycle_loaded=s_trust_storage==KEYVALET_TRUST_LIFECYCLE;
+    s_enrolled=s_lifecycle_loaded&&s_lifecycle.state!=KEYVALET_LC_DEAUTHORIZED;
+    /* M5 is bounded adoption input, not an enrolled runtime authority. Preserve
+     * its replay requirements; never initialize an empty replacement marker. */
+    return keyvalet_replay_store_init(s_trust_storage!=KEYVALET_TRUST_EMPTY,&s_replay);
+#else
     char device_id[KEYVALET_DEVICE_ID_MAX];
     ESP_RETURN_ON_ERROR(derive_device_id(device_id), TAG,
                         "Unable to derive trust-bound device identity");
@@ -228,8 +262,10 @@ static esp_err_t load_state(void)
     }
 
     return keyvalet_replay_store_init(s_enrolled, &s_replay);
+#endif
 }
 
+#ifndef CONFIG_KEYVALET_FOUNDATION
 static esp_err_t confirm_running_application(void)
 {
 #ifdef CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE
@@ -253,6 +289,7 @@ static esp_err_t confirm_running_application(void)
 #endif
     return ESP_OK;
 }
+#endif
 
 esp_err_t keyvalet_security_init(void)
 {
@@ -268,10 +305,124 @@ esp_err_t keyvalet_security_init(void)
         result = load_state();
     }
     if (result == ESP_OK) {
+#ifndef CONFIG_KEYVALET_FOUNDATION
         result = confirm_running_application();
+#endif
     }
     s_ready = result == ESP_OK;
     return result;
+}
+
+bool keyvalet_security_lifecycle_get(keyvalet_lifecycle_t *state) {
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    if(!state||!s_lock)return false;
+    xSemaphoreTake(s_lock,portMAX_DELAY);
+    bool ok=s_ready&&s_lifecycle_loaded; if(ok)*state=s_lifecycle;
+    xSemaphoreGive(s_lock); return ok;
+#else
+    (void)state; return false;
+#endif
+}
+esp_err_t keyvalet_security_deauthorization_read(keyvalet_lifecycle_t *state,uint8_t digest[32]){
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    if(!state||!digest||!s_lock)return ESP_ERR_INVALID_ARG;
+    xSemaphoreTake(s_lock,portMAX_DELAY);esp_err_t e=ESP_ERR_INVALID_STATE;
+    uint8_t raw[512],cached[512];size_t n=sizeof(raw);keyvalet_lifecycle_t durable;
+    if(!s_ready||!s_lifecycle_loaded||s_enrolled||s_lifecycle.state!=KEYVALET_LC_DEAUTHORIZED)goto observed;
+    if(nvs_get_blob(s_nvs,TRUST_KEY,raw,&n)!=ESP_OK||n!=sizeof(raw)||!keyvalet_lifecycle_decode(raw,n,&durable)||
+       strcmp(durable.uid,s_lifecycle.uid)||durable.state!=KEYVALET_LC_DEAUTHORIZED||
+       !keyvalet_lifecycle_encode(&s_lifecycle,cached)||memcmp(cached,raw,sizeof(raw)))goto observed;
+    if(!mbedtls_sha256(raw,sizeof(raw),digest,0)){*state=durable;e=ESP_OK;}
+observed:xSemaphoreGive(s_lock);return e;
+#else
+    (void)state;(void)digest;return ESP_ERR_NOT_ALLOWED;
+#endif
+}
+esp_err_t keyvalet_security_admin_consume(const keyvalet_lifecycle_t *expected,const char *operation,
+    const char *challenge,const char *canonical,const char *signature,int64_t issued,int64_t expires){
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    uint8_t nonce[32],operation_hash[32],nonce_hash[32],before[512],current[512];int64_t now;
+    if(!s_lock||!expected||!operation||strlen(operation)!=32||!canonical||strncmp(canonical,"KEYVALET-ADMIN-V1\n",18)||
+       !decode_hex_exact(challenge,nonce,32)||!keyvalet_time_get_utc(&now)||issued<=0||issued>now+15||expires<=now||expires<=issued||expires-issued>60||
+       !keyvalet_lifecycle_encode(expected,before))return ESP_ERR_NOT_ALLOWED;
+    for(unsigned i=0;i<32;i++)if(hex_nibble(operation[i])<0)return ESP_ERR_INVALID_ARG;
+    mbedtls_sha256((const uint8_t*)operation,32,operation_hash,0);mbedtls_sha256(nonce,32,nonce_hash,0);
+    xSemaphoreTake(s_lock,portMAX_DELAY);esp_err_t result=ESP_ERR_NOT_ALLOWED;s_admin_consumed=false;
+    if(!s_ready||!s_lifecycle_loaded||!s_enrolled||!keyvalet_lifecycle_encode(&s_lifecycle,current)||memcmp(before,current,512)||
+       keyvalet_replay_window_contains(&s_replay,operation_hash,nonce_hash)||verify_signature(s_lifecycle.active_key,canonical,signature)!=ESP_OK)goto consumed;
+    keyvalet_replay_window_t *next=malloc(sizeof(*next));if(!next){result=ESP_ERR_NO_MEM;goto consumed;}*next=s_replay;
+    if(!keyvalet_replay_window_add(next,operation_hash,nonce_hash,now)){free(next);result=ESP_ERR_TIMEOUT;goto consumed;}
+    result=keyvalet_lock_flash_begin();
+    if(result==ESP_OK){result=keyvalet_replay_store_append(operation_hash,nonce_hash,now);keyvalet_lock_flash_end();}
+    if(result==ESP_OK){s_replay=*next;strcpy(s_admin_operation,operation);mbedtls_sha256(before,512,s_admin_before,0);s_admin_consumed=true;}
+    else s_ready=false;
+    free(next);
+consumed:xSemaphoreGive(s_lock);return result;
+#else
+    (void)expected;(void)operation;(void)challenge;(void)canonical;(void)signature;(void)issued;(void)expires;return ESP_ERR_NOT_ALLOWED;
+#endif
+}
+esp_err_t keyvalet_security_admin_cas(const keyvalet_lifecycle_t *expected,const keyvalet_lifecycle_t *proposed,const char *operation){
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    uint8_t before[512],next[512],current[512],hash[32];
+    if(!s_lock||!expected||!proposed||!operation||expected->policy_revision==UINT64_MAX||proposed->policy_revision!=expected->policy_revision+1||
+       strcmp(expected->uid,proposed->uid)||memcmp(expected->installation,proposed->installation,32)||memcmp(expected->lifecycle_epoch,proposed->lifecycle_epoch,16)||
+       !keyvalet_lifecycle_encode(expected,before)||!keyvalet_lifecycle_encode(proposed,next))return ESP_ERR_INVALID_ARG;
+    mbedtls_sha256(before,512,hash,0);xSemaphoreTake(s_lock,portMAX_DELAY);esp_err_t result=ESP_ERR_NOT_ALLOWED;
+    if(!s_ready||!s_lifecycle_loaded||!s_admin_consumed||strcmp(operation,s_admin_operation)||memcmp(hash,s_admin_before,32)||!keyvalet_lifecycle_encode(&s_lifecycle,current)||memcmp(current,before,512))goto cas_done;
+    s_admin_consumed=false;result=keyvalet_lock_flash_begin();
+    if(result==ESP_OK){result=nvs_set_blob(s_nvs,TRUST_KEY,next,512);if(result==ESP_OK)result=nvs_commit(s_nvs);
+        size_t n=512;if(result==ESP_OK)result=nvs_get_blob(s_nvs,TRUST_KEY,current,&n);if(result==ESP_OK&&(n!=512||memcmp(next,current,512)))result=ESP_FAIL;keyvalet_lock_flash_end();}
+    if(result==ESP_OK){s_lifecycle=*proposed;s_enrolled=proposed->state!=KEYVALET_LC_DEAUTHORIZED;}else s_ready=false;
+cas_done:xSemaphoreGive(s_lock);return result;
+#else
+    (void)expected;(void)proposed;(void)operation;return ESP_ERR_NOT_ALLOWED;
+#endif
+}
+esp_err_t keyvalet_security_migrate_lifecycle(const keyvalet_lifecycle_t *state,
+    keyvalet_migration_authorizer_t authorize,void *context) {
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    if(!s_lock||!state||!authorize||!keyvalet_settings_healthy()||!keyvalet_bootstrap_pair_validated())return ESP_ERR_INVALID_STATE;
+    char uid[22];
+    if(hardware_uid(uid)!=ESP_OK)return ESP_FAIL;
+    if(strcmp(uid,state->uid)||keyvalet_lock_maintenance_begin()!=ESP_OK)return ESP_ERR_INVALID_STATE;
+    xSemaphoreTake(s_lock,portMAX_DELAY);
+    if(!s_ready||s_trust_storage!=KEYVALET_TRUST_M5_IMPORT_REQUIRED){xSemaphoreGive(s_lock);keyvalet_lock_maintenance_end();return ESP_ERR_INVALID_STATE;}
+    /* No handler calls this boundary. Explicit authorized integration is deferred.
+     * Any attempted persistence failure latches security off until reboot. */
+    esp_err_t e=keyvalet_lifecycle_migrate(s_nvs,state,authorize,context);
+    s_ready=false;
+    xSemaphoreGive(s_lock); keyvalet_lock_maintenance_end(); return e;
+#else
+    (void)state;(void)authorize;(void)context;return ESP_ERR_NOT_ALLOWED;
+#endif
+}
+
+keyvalet_trust_storage_t keyvalet_security_trust_storage(void) {
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    if(!s_lock)return KEYVALET_TRUST_INVALID;
+    xSemaphoreTake(s_lock,portMAX_DELAY);
+    keyvalet_trust_storage_t kind=s_ready?s_trust_storage:KEYVALET_TRUST_INVALID;
+    xSemaphoreGive(s_lock);return kind;
+#else
+    return KEYVALET_TRUST_INVALID;
+#endif
+}
+
+esp_err_t keyvalet_security_create_lifecycle(const keyvalet_lifecycle_t *state,
+    keyvalet_fresh_authorizer_t authorize,void *context) {
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    char uid[22];
+    if(!s_lock||!state||!authorize||!keyvalet_settings_healthy()||hardware_uid(uid)!=ESP_OK
+        ||strcmp(uid,state->uid)||keyvalet_lock_maintenance_begin()!=ESP_OK)return ESP_ERR_INVALID_STATE;
+    xSemaphoreTake(s_lock,portMAX_DELAY);
+    if(!s_ready||s_trust_storage!=KEYVALET_TRUST_EMPTY){xSemaphoreGive(s_lock);keyvalet_lock_maintenance_end();return ESP_ERR_INVALID_STATE;}
+    esp_err_t e=keyvalet_lifecycle_create(s_nvs,state,authorize,context);
+    s_ready=false;
+    xSemaphoreGive(s_lock);keyvalet_lock_maintenance_end();return e;
+#else
+    (void)state;(void)authorize;(void)context;return ESP_ERR_NOT_ALLOWED;
+#endif
 }
 
 bool keyvalet_security_is_available(void)
@@ -297,6 +448,9 @@ bool keyvalet_security_is_enrolled(void)
 esp_err_t keyvalet_security_stage_enrollment_key(const char *public_key_hex,
     char fingerprint_hex[65], uint32_t *seconds_remaining)
 {
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    return ESP_ERR_NOT_ALLOWED;
+#endif
     uint8_t key[65], fingerprint[32];
     if (!s_lock || !s_ready) return ESP_ERR_INVALID_STATE;
     if (!fingerprint_hex || !seconds_remaining ||
@@ -327,6 +481,9 @@ esp_err_t keyvalet_security_stage_enrollment_key(const char *public_key_hex,
 
 esp_err_t keyvalet_security_open_pairing_window(void)
 {
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    return ESP_ERR_NOT_ALLOWED; /* No legacy enrollment ceremony in M6. */
+#endif
     if (s_lock == NULL || !s_ready) {
         return ESP_ERR_INVALID_STATE;
     }
@@ -385,6 +542,9 @@ void keyvalet_security_close_pairing_window(void)
 
 esp_err_t keyvalet_security_begin_enrollment(char challenge_hex[65], uint32_t *seconds_remaining)
 {
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    return ESP_ERR_NOT_ALLOWED;
+#endif
     if (challenge_hex == NULL || seconds_remaining == NULL || s_lock == NULL || !s_ready) {
         return ESP_ERR_INVALID_STATE;
     }
@@ -418,6 +578,9 @@ esp_err_t keyvalet_security_complete_enrollment(
     const char *challenge_hex, const char *operational_public_key_hex,
     int64_t expires_at, const char *signature_hex)
 {
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    return ESP_ERR_NOT_ALLOWED;
+#endif
     uint8_t challenge[32];
     uint8_t public_key[65];
     char device_id[KEYVALET_DEVICE_ID_MAX];
@@ -487,6 +650,9 @@ esp_err_t keyvalet_security_authorize_and_consume(
     const keyvalet_unlock_authorization_payload_t *unlock_payload,
     const keyvalet_journal_ack_payload_t *journal_ack_payload)
 {
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    return ESP_ERR_NOT_ALLOWED; /* No operational enablement/commands in M6. */
+#endif
     if (!s_ready || authorization == NULL ||
         authorization->nonce_hex == NULL || authorization->signature_hex == NULL ||
         !valid_operation_id(authorization->operation_id)) {

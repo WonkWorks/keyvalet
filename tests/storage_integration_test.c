@@ -123,7 +123,7 @@ static void settings_reboot(void)
     for (size_t i = 0; i < 4; ++i) assert(settings.sensor_monitoring_enabled[i]);
 }
 static void settings_bad(void)
-{ assert(keyvalet_settings_init() != ESP_OK); }
+{ assert(keyvalet_settings_init() != ESP_OK); assert(!keyvalet_settings_healthy()); assert(!keyvalet_settings_operational_allowed()); }
 static void settings_flags_write(void)
 {
     assert(keyvalet_settings_init() == ESP_OK);

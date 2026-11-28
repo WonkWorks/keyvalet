@@ -1,0 +1,6 @@
+# Explicit commissioned-device foundation; never use the legacy factory packager.
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+CONFIG_APP_REPRODUCIBLE_BUILD=y
+CONFIG_KEYVALET_FOUNDATION=y
+# CONFIG_KEYVALET_DIAGNOSTICS is not set
+# CONFIG_KEYVALET_RECOVERY_ONLY is not set

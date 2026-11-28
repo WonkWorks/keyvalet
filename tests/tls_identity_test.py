@@ -133,11 +133,108 @@ def main():
         fw.test_clock(int(time.time()) + 5, 1)
         assert fw.keyvalet_tls_activate() == 0 and fw.test_ready()
         first_generation = fw.test_generation()
+        # Schema-1 credential slots (including key/chain), generation and selector
+        # survive the same unchanged reader without a migration or NVS write.
+        assert fw.test_identity_preserved() == 1
+        # Independent public fingerprint definitions, never the credential-slot
+        # digest (which includes private key bytes). Ordered u32be DER lengths.
+        import base64
+        import re
+        ders=[base64.b64decode(block) for block in re.findall(
+            rb'-----BEGIN CERTIFICATE-----\s*(.*?)\s*-----END CERTIFICATE-----',good,re.S)]
+        spki=run('openssl','req','-in',str(tmp/'device.csr'),'-pubkey','-noout')
+        (tmp/'public.pem').write_bytes(spki)
+        public_der=run('openssl','pkey','-pubin','-in',str(tmp/'public.pem'),'-outform','DER')
+        expected=[hashlib.sha256(public_der).digest(),hashlib.sha256(ders[0]).digest(),
+                  hashlib.sha256(b''.join(struct.pack('>I',len(der))+der for der in ders)).digest()]
+        for kind,pin in enumerate(expected):
+            actual=C.create_string_buffer(32)
+            assert fw.test_fingerprint(kind,actual)==0 and actual.raw==pin
+        # Real commissioned-identity adapter signs only its restricted receipt
+        # domain. Independently verify r||s using OpenSSL and the public SPKI.
+        fw.keyvalet_tls_state_receipt.argtypes=[C.c_char_p,C.c_char_p,C.c_char_p,C.c_void_p,C.c_void_p]
+        nonce,operation,digest=b'11'*32,b'22'*16,b'33'*32
+        signature=C.create_string_buffer(129);pin=C.create_string_buffer(expected[0])
+        assert fw.keyvalet_tls_state_receipt(nonce,operation,digest,pin,signature)==0
+        raw=bytes.fromhex(signature.value.decode())
+        def integer(value):
+            value=value.lstrip(b'\0') or b'\0'
+            if value[0]&128:value=b'\0'+value
+            return b'\x02'+bytes([len(value)])+value
+        pair=integer(raw[:32])+integer(raw[32:])
+        (tmp/'receipt.sig').write_bytes(b'\x30'+bytes([len(pair)])+pair)
+        message=b'KEYVALET-STATE-RECEIPT-V1\n'+fw.keyvalet_tls_device_uid()+b'\n'+nonce+b'\n'+operation+b'\n'+digest+b'\n'
+        def verifies(data):
+            return subprocess.run(['openssl','dgst','-sha256','-verify',str(tmp/'public.pem'),'-signature',str(tmp/'receipt.sig')],input=data,stdout=subprocess.PIPE,stderr=subprocess.PIPE).returncode==0
+        assert verifies(message)
+        for original in (nonce,operation,digest,fw.keyvalet_tls_device_uid(),b'KEYVALET-STATE-RECEIPT-V1'):
+            assert not verifies(message.replace(original,b'X'+original[1:],1))
+        assert fw.keyvalet_tls_state_receipt(nonce,operation,digest,C.create_string_buffer(bytes(32)),signature)!=0
+        assert fw.test_identity_preserved()==1
         assert fw.test_reboot() == 0 and fw.test_ready() and public(False)[1] == original_key
         for origin in (None, b"null", b"https://evil.example.com", b"https://staff.example.com.evil", b"http://staff.example.com"):
             assert not fw.keyvalet_tls_allowed_origin(origin)
         assert fw.keyvalet_tls_allowed_origin(b"https://staff.example.com") == b"https://staff.example.com"
         assert fw.keyvalet_tls_allowed_origin(b"http://localhost:8765") == b"http://localhost:8765"
+
+        # Actual LAN renewal adapters: only the active key/hostname/Origins may
+        # be copied, and every generation/hash is rechecked inside the TLS lock.
+        fw.keyvalet_tls_renew_prepare.argtypes=[C.c_uint,C.c_void_p,C.c_void_p]
+        fw.keyvalet_tls_renew_install.argtypes=[C.c_uint,C.c_uint,C.c_void_p,C.c_char_p,C.c_size_t]
+        fw.keyvalet_tls_renew_activate.argtypes=[C.c_uint,C.c_uint,C.c_void_p,C.c_void_p]
+        fw.keyvalet_tls_renew_export.argtypes=[C.c_uint,C.c_void_p,C.c_size_t]
+        generation=fw.test_generation()
+        hostname_pin=C.create_string_buffer(hashlib.sha256(host).digest())
+        spki_pin=C.create_string_buffer(expected[0])
+        assert fw.keyvalet_tls_renew_prepare(generation+1,hostname_pin,spki_pin)!=0
+        assert fw.keyvalet_tls_renew_prepare(generation,C.create_string_buffer(bytes(32)),spki_pin)!=0
+        assert fw.keyvalet_tls_renew_prepare(generation,hostname_pin,C.create_string_buffer(bytes(32)))!=0
+        assert fw.keyvalet_tls_renew_prepare(generation,hostname_pin,spki_pin)==0
+        candidate=fw.test_candidate_generation()
+        assert candidate==generation+1 and public()[1]==original_key
+        renewal_csr=C.create_string_buffer(1025)
+        assert fw.keyvalet_tls_renew_export(candidate+1,renewal_csr,len(renewal_csr))!=0
+        assert fw.keyvalet_tls_renew_export(candidate,renewal_csr,len(renewal_csr))==0
+        assert b'PRIVATE' not in renewal_csr.value
+        renewal=certificate(renewal_csr.value)
+        renewal_pin=C.create_string_buffer(hashlib.sha256(renewal).digest())
+        assert fw.keyvalet_tls_renew_install(generation,candidate,C.create_string_buffer(bytes(32)),renewal,len(renewal))!=0
+        assert fw.keyvalet_tls_renew_install(generation,candidate+1,renewal_pin,renewal,len(renewal))!=0
+        wrong=certificate(renewal_csr.value,san='DNS:wrong.example.com')
+        assert fw.keyvalet_tls_renew_install(generation,candidate,C.create_string_buffer(hashlib.sha256(wrong).digest()),wrong,len(wrong))!=0
+        malformed=b'not a certificate'
+        assert fw.keyvalet_tls_renew_install(generation,candidate,C.create_string_buffer(hashlib.sha256(malformed).digest()),malformed,len(malformed))!=0
+        assert fw.keyvalet_tls_renew_install(generation,candidate,renewal_pin,renewal,len(renewal))==0
+        assert fw.test_generation()==generation and public(False)[1]==original_key
+        for failure in (1,2,3):
+            fw.test_failure(failure)
+            assert fw.keyvalet_tls_renew_install(generation,candidate,renewal_pin,renewal,len(renewal))!=0
+            assert not fw.test_writable() and fw.test_generation()==generation and public(False)[1]==original_key
+            assert fw.test_reboot()==0 and fw.test_generation()==generation and public(False)[1]==original_key
+        leaf,chain=C.create_string_buffer(32),C.create_string_buffer(32)
+        assert fw.test_candidate_fingerprint(0,leaf)==0 and fw.test_candidate_fingerprint(1,chain)==0
+        renewal_ders=[base64.b64decode(block) for block in re.findall(rb'-----BEGIN CERTIFICATE-----\s*(.*?)\s*-----END CERTIFICATE-----',renewal,re.S)]
+        assert leaf.raw==hashlib.sha256(renewal_ders[0]).digest()
+        assert chain.raw==hashlib.sha256(b''.join(struct.pack('>I',len(d))+d for d in renewal_ders)).digest()
+        assert fw.keyvalet_tls_renew_activate(generation,candidate,C.create_string_buffer(bytes(32)),chain)!=0
+        assert fw.keyvalet_tls_renew_activate(generation+1,candidate,leaf,chain)!=0
+        for failure in (1,2,3):
+            fw.test_failure(failure)
+            assert fw.keyvalet_tls_renew_activate(generation,candidate,leaf,chain)!=0 and not fw.test_writable()
+            assert public(False)[1]==original_key
+            assert fw.test_reboot()==0 and public(False)[1]==original_key
+            if fw.test_generation()==candidate:
+                assert fw.keyvalet_tls_renew_restore(candidate,generation)==0
+            assert fw.test_generation()==generation
+        assert fw.keyvalet_tls_renew_activate(generation,candidate,leaf,chain)==0
+        assert fw.test_generation()==candidate and public(False)[1]==original_key
+        # Failed listener handoff can select the retained, still-valid prior
+        # certificate; no key changes and no implicit candidate activation.
+        assert fw.keyvalet_tls_renew_restore(candidate,generation)==0
+        assert fw.test_generation()==generation and public(False)[1]==original_key
+        assert fw.keyvalet_tls_renew_activate(generation,candidate,leaf,chain)==0
+        assert fw.test_reboot()==0 and fw.test_generation()==candidate and public(False)[1]==original_key
+        print('PASS: production LAN renewal CSR, tuple/hash/SAN guards, same-key slots, explicit activation and prior-selector restore')
 
         # Candidate failure never replaces active credentials. Each error latches
         # writes off until reboot, including errors after an actually durable write.

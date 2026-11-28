@@ -222,7 +222,11 @@ static void saved_boot_and_usb_disconnect(void)
     keyvalet_wifi_credentials_t credentials={.ssid="saved-boot",.password="saved-password"},loaded;
     assert(keyvalet_wifi_store_load(&loaded)==ESP_ERR_NVS_NOT_FOUND);
     assert(keyvalet_wifi_store_save(&credentials)==ESP_OK);
+    uint8_t preserved[112];memcpy(preserved,durable,sizeof(preserved));
     boot();assert(s_status.configured && connects==1 && commits==1);
+    assert(!memcmp(preserved,durable,sizeof(preserved))); /* Schema-1 read, no rewrite. */
+    assert(keyvalet_wifi_store_load(&loaded)==ESP_OK&&!strcmp(loaded.ssid,credentials.ssid)
+        &&!strcmp(loaded.password,credentials.password)&&!memcmp(preserved,durable,sizeof(preserved)));
     network_event_handler(NULL,WIFI_EVENT,WIFI_EVENT_STA_DISCONNECTED,NULL);pump();
     const unsigned intervals[]={1000,2000,4000,8000,16000,30000,30000};
     for(size_t i=0;i<sizeof(intervals)/sizeof(intervals[0]);++i){

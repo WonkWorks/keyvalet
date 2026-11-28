@@ -2,6 +2,7 @@
 
 #include <stddef.h>
 #include <string.h>
+#include <stdatomic.h>
 
 #include "esp_crc.h"
 #include "esp_log.h"
@@ -9,6 +10,7 @@
 #include "freertos/semphr.h"
 #include "nvs.h"
 #include "settings_schema.h"
+#include "sdkconfig.h"
 
 #define SETTINGS_MAGIC 0x4b565354U
 #define SETTINGS_NAMESPACE "keyvalet"
@@ -31,7 +33,21 @@ static const char *TAG = "settings";
 static SemaphoreHandle_t s_lock;
 static nvs_handle_t s_nvs;
 static keyvalet_settings_t s_settings;
-static bool s_storage_valid;
+static atomic_bool s_storage_valid;
+
+bool keyvalet_settings_healthy(void) { return s_lock && s_storage_valid; }
+bool keyvalet_settings_channels_approved(void) {
+    if(!s_lock||!s_storage_valid)return false;
+    xSemaphoreTake(s_lock,portMAX_DELAY);bool approved=s_settings.channels_approved;xSemaphoreGive(s_lock);return approved;
+}
+bool keyvalet_settings_operational_allowed(void)
+{
+#if defined(CONFIG_KEYVALET_FOUNDATION) || defined(CONFIG_KEYVALET_RECOVERY_ONLY)
+    return false; /* No channel defaults/enablement are approved in M6. */
+#else
+    return keyvalet_settings_healthy();
+#endif
+}
 
 static uint32_t blob_crc(const settings_blob_t *blob)
 {
@@ -41,8 +57,12 @@ static uint32_t blob_crc(const settings_blob_t *blob)
 
 bool keyvalet_settings_validate(const keyvalet_settings_t *settings)
 {
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    uint8_t raw[48];return keyvalet_settings_v5_encode(settings,raw);
+#else
     return settings != NULL && keyvalet_settings_values_valid(
         settings->schema_version, settings->default_door_open_timeout_s);
+#endif
 }
 
 static void use_defaults(void)
@@ -52,12 +72,21 @@ static void use_defaults(void)
         .revision = 1,
         .default_door_open_timeout_s = 90,
         .lock_sensor_required = {true, true},
+#ifndef CONFIG_KEYVALET_FOUNDATION
         .sensor_monitoring_enabled = {true, false, true, true},
+#endif
     };
 }
 
 static esp_err_t store_locked(const keyvalet_settings_t *settings)
 {
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    uint8_t raw[48],readback[48];size_t n=sizeof(readback);
+    if(!keyvalet_settings_v5_encode(settings,raw))return ESP_ERR_INVALID_ARG;
+    esp_err_t e=nvs_set_blob(s_nvs,SETTINGS_KEY,raw,sizeof(raw));if(e==ESP_OK)e=nvs_commit(s_nvs);
+    if(e==ESP_OK)e=nvs_get_blob(s_nvs,SETTINGS_KEY,readback,&n);
+    return e==ESP_OK&&n==sizeof(raw)&&!memcmp(raw,readback,n)?ESP_OK:ESP_FAIL;
+#else
     settings_blob_t blob = {
         .magic = SETTINGS_MAGIC,
         .schema_version = settings->schema_version,
@@ -77,6 +106,7 @@ static esp_err_t store_locked(const keyvalet_settings_t *settings)
         result = nvs_commit(s_nvs);
     }
     return result;
+#endif
 }
 
 esp_err_t keyvalet_settings_init(void)
@@ -103,6 +133,11 @@ esp_err_t keyvalet_settings_init(void)
         }
         return result;
     }
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    if(result==ESP_OK&&size==48){uint8_t raw[48];result=nvs_get_blob(s_nvs,SETTINGS_KEY,raw,&size);
+        if(result!=ESP_OK||!keyvalet_settings_v5_decode(raw,size,&s_settings))return ESP_ERR_INVALID_CRC;
+        s_storage_valid=true;return ESP_OK;}
+#endif
     if (result != ESP_OK || size != sizeof(settings_blob_t)) {
         ESP_LOGE(TAG, "Settings storage is corrupt or unsupported; failing closed");
         use_defaults();
@@ -117,10 +152,16 @@ esp_err_t keyvalet_settings_init(void)
     if (blob.magic != SETTINGS_MAGIC || blob.crc32 != blob_crc(&blob) ||
         !bools_valid ||
         (blob.lock_sensor_required_bits >> KEYVALET_LOCK_COUNT) != 0 ||
-        blob.schema_version != KEYVALET_SETTINGS_SCHEMA_VERSION) {
+        blob.schema_version != 4 || !blob.revision || blob.default_door_open_timeout_s<5 || blob.default_door_open_timeout_s>3600) {
         ESP_LOGE(TAG, "Settings storage is corrupt or unsupported; failing closed");
         return ESP_ERR_INVALID_CRC;
     }
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    /* Read-only schema-4 evaluation: retain timeout/revision, never infer wiring.
+     * The explicit complete CONFIG-V4 commit is the only schema-5 migration. */
+    s_settings.revision=blob.revision;s_settings.default_door_open_timeout_s=blob.default_door_open_timeout_s;
+    s_storage_valid=true;return ESP_OK;
+#else
     s_settings = (keyvalet_settings_t) {
         .schema_version = blob.schema_version,
         .revision = blob.revision,
@@ -139,6 +180,7 @@ esp_err_t keyvalet_settings_init(void)
     }
     s_storage_valid = true;
     return ESP_OK;
+#endif
 }
 
 esp_err_t keyvalet_settings_get(keyvalet_settings_t *settings)
@@ -153,8 +195,11 @@ esp_err_t keyvalet_settings_get(keyvalet_settings_t *settings)
 }
 
 esp_err_t keyvalet_settings_update(const keyvalet_settings_t *settings,
-                                   uint32_t expected_revision)
+                                   keyvalet_settings_revision_t expected_revision)
 {
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    (void)settings;(void)expected_revision;return ESP_ERR_NOT_ALLOWED;
+#else
     if (s_lock == NULL || !s_storage_valid || !keyvalet_settings_validate(settings)) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -171,4 +216,19 @@ esp_err_t keyvalet_settings_update(const keyvalet_settings_t *settings,
     } else s_storage_valid = false; /* Ambiguous commit: reload before another CAS. */
     xSemaphoreGive(s_lock);
     return result;
+#endif
+}
+esp_err_t keyvalet_settings_commit_channels(const keyvalet_settings_t *settings,keyvalet_settings_revision_t expected,
+    keyvalet_settings_authorizer_t authorize,void *context){
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    if(!authorize||!settings||settings->revision!=expected||!settings->channels_approved||!s_lock||!keyvalet_settings_validate(settings))return ESP_ERR_INVALID_ARG;
+    xSemaphoreTake(s_lock,portMAX_DELAY);
+    if(!s_storage_valid||!keyvalet_settings_revision_matches(s_settings.revision,expected)){xSemaphoreGive(s_lock);return ESP_ERR_INVALID_STATE;}
+    if(!authorize(settings,expected,context)){xSemaphoreGive(s_lock);return ESP_ERR_NOT_ALLOWED;}
+    keyvalet_settings_t updated=*settings;updated.revision=expected+1;
+    esp_err_t e=store_locked(&updated);if(e==ESP_OK)s_settings=updated;else s_storage_valid=false;
+    xSemaphoreGive(s_lock);return e;
+#else
+    (void)settings;(void)expected;(void)authorize;(void)context;return ESP_ERR_NOT_ALLOWED;
+#endif
 }

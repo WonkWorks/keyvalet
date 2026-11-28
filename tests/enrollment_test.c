@@ -14,6 +14,7 @@ typedef struct {
     keyvalet_replay_window_t replay;
     unsigned trust_writes, replay_writes;
     int failure;
+    bool lifecycle_cutover;
 } storage_t;
 static storage_t *durable;
 static trust_blob_t pending;
@@ -42,7 +43,7 @@ uint32_t esp_crc32_le(uint32_t initial,const uint8_t *data,uint32_t length)
 esp_err_t nvs_open(const char *name,int mode,nvs_handle_t *handle)
 {assert(!strcmp(name,"keyvalet") && mode==NVS_READWRITE);*handle=1;return ESP_OK;}
 esp_err_t nvs_get_blob(nvs_handle_t handle,const char *key,void *data,size_t *length)
-{assert(handle==1 && !strcmp(key,"trust_v1"));if(!durable->present)return ESP_ERR_NVS_NOT_FOUND;assert(*length>=104);memcpy(data,&durable->trust,104);*length=104;return ESP_OK;}
+{assert(handle==1 && !strcmp(key,"trust_v1"));if(!durable->present)return ESP_ERR_NVS_NOT_FOUND;if(durable->lifecycle_cutover){*length=512;return ESP_ERR_NVS_INVALID_LENGTH;}assert(*length>=104);memcpy(data,&durable->trust,104);*length=104;return ESP_OK;}
 esp_err_t nvs_set_blob(nvs_handle_t handle,const char *key,const void *data,size_t length)
 {assert(handle==1 && !strcmp(key,"trust_v1") && length==104);++durable->trust_writes;if(durable->failure==1)return ESP_FAIL;memcpy(&pending,data,104);return ESP_OK;}
 esp_err_t nvs_commit(nvs_handle_t handle)
@@ -115,6 +116,12 @@ static void persisted(void)
 }
 static void corrupt_trust(void)
 {assert(keyvalet_security_init()==ESP_ERR_INVALID_CRC);assert(!keyvalet_security_is_enrolled() && stage(owner_hex)!=ESP_OK);}
+static void cutover_rejected(void)
+{
+    assert(keyvalet_security_init()==ESP_ERR_INVALID_CRC);
+    assert(!keyvalet_security_is_available()&&!keyvalet_security_is_enrolled());
+    assert(keyvalet_security_authorize_and_consume(KEYVALET_AUTH_UNLOCK,NULL,NULL,NULL,NULL)!=ESP_OK);
+}
 static void no_physical_authorization(void)
 {
     assert(keyvalet_security_init()==ESP_OK);
@@ -188,6 +195,7 @@ int main(void)
     key_init(&owner,owner_hex);key_init(&other,other_hex);
     durable=mmap(NULL,sizeof(*durable),PROT_READ|PROT_WRITE,MAP_SHARED|MAP_ANONYMOUS,-1,0);assert(durable!=MAP_FAILED);
     run(successful);run(persisted);
+    durable->lifecycle_cutover=true;run(cutover_rejected);durable->lifecycle_cutover=false;
     memset(durable->trust.operational_public_key,0,65);durable->trust.operational_public_key[0]=4;
     durable->trust.crc32=blob_crc(&durable->trust,offsetof(trust_blob_t,crc32));run(corrupt_trust);
     memset(durable,0,sizeof(*durable));run(no_physical_authorization);

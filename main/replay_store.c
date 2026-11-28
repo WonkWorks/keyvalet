@@ -152,6 +152,10 @@ esp_err_t keyvalet_replay_store_append(
     slot_key(keyvalet_replay_record_slot(sequence), key);
     esp_err_t result = nvs_set_blob(s_nvs, key, &record, sizeof(record));
     if (result == ESP_OK) result = nvs_commit(s_nvs);
+    if(result==ESP_OK){keyvalet_replay_record_t verified;size_t n=sizeof(verified);
+        result=nvs_get_blob(s_nvs,key,&verified,&n);
+        if(result==ESP_OK&&(n!=sizeof(record)||memcmp(&record,&verified,n)))result=ESP_FAIL;
+    }
     if (result != ESP_OK) {
         s_ready = false;
         ESP_LOGE(TAG, "Replay record persistence failed; control disabled until reboot: %s",

@@ -46,7 +46,7 @@ def main() -> None:
     assert limit < allocation
     assert "if (payload == NULL)" in websocket
     assert "httpd_ws_recv_frame(request, &frame, frame.len)" in websocket
-    assert websocket.count("free(payload)") == 6  # bounded control-frame reply too
+    assert websocket.count("free(payload)") == 7  # includes M6 fragmented-frame rejection
 
     patch = section(web, "static esp_err_t config_patch_handler", "static esp_err_t config_options_handler")
     assert "char body[" not in patch

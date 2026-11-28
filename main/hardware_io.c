@@ -9,6 +9,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "lock_arbiter.h"
+#include "sdkconfig.h"
 
 static SemaphoreHandle_t s_output_lock;
 static bool s_led_on;
@@ -53,6 +54,18 @@ void keyvalet_lock_maintenance_end(void)
     xSemaphoreTake(s_output_lock, portMAX_DELAY);
     s_maintenance = false;
     xSemaphoreGive(s_output_lock);
+}
+esp_err_t keyvalet_lock_configuration_begin(void)
+{
+    if(!s_output_lock)return ESP_ERR_INVALID_STATE;
+    xSemaphoreTake(s_output_lock,portMAX_DELAY);
+    bool allowed=!s_maintenance&&s_arbiter.phase!=KEYVALET_LOCK_PHASE_ACTIVE;
+    if(allowed){
+        if(s_arbiter.phase==KEYVALET_LOCK_PHASE_RESERVED)
+            (void)keyvalet_lock_arbiter_cancel_reservation(&s_arbiter,s_arbiter.selected);
+        s_maintenance=true;
+    }
+    xSemaphoreGive(s_output_lock);return allowed?ESP_OK:ESP_ERR_INVALID_STATE;
 }
 
 static uint32_t output_level(bool active_high, bool active)
@@ -202,6 +215,10 @@ static bool lock_request_valid(const keyvalet_hardware_profile_t *profile,
 static esp_err_t start_lock_pulse_locked(
     const keyvalet_hardware_profile_t *profile, keyvalet_lock_id_t lock)
 {
+#if defined(CONFIG_KEYVALET_RECOVERY_ONLY) || defined(CONFIG_KEYVALET_FOUNDATION)
+    (void)profile; (void)lock;
+    return ESP_ERR_NOT_ALLOWED;
+#else
     esp_err_t result = force_solenoids_inactive_locked(profile);
     if (result == ESP_OK)
         result = gpio_set_level(
@@ -215,6 +232,7 @@ static esp_err_t start_lock_pulse_locked(
         keyvalet_lock_arbiter_fault(&s_arbiter);
     }
     return result;
+#endif
 }
 
 esp_err_t keyvalet_lock_pulse(const keyvalet_hardware_profile_t *profile,
@@ -234,6 +252,9 @@ esp_err_t keyvalet_lock_pulse(const keyvalet_hardware_profile_t *profile,
 esp_err_t keyvalet_lock_reserve(const keyvalet_hardware_profile_t *profile,
                                keyvalet_lock_id_t lock)
 {
+#if defined(CONFIG_KEYVALET_RECOVERY_ONLY) || defined(CONFIG_KEYVALET_FOUNDATION)
+    (void)profile; (void)lock; return ESP_ERR_NOT_ALLOWED;
+#endif
     if (!lock_request_valid(profile, lock)) return ESP_ERR_INVALID_STATE;
     xSemaphoreTake(s_output_lock, portMAX_DELAY);
     const bool reserved = !s_maintenance && s_safe_outputs_ready &&

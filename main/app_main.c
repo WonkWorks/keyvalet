@@ -23,6 +23,10 @@
 #include "web_server.h"
 #include "usb_provision.h"
 #include "tls_identity.h"
+#ifdef CONFIG_KEYVALET_FOUNDATION
+#include "bootstrap.h"
+#include "maintenance.h"
+#endif
 
 static const char *TAG = "keyvalet";
 static atomic_bool s_wifi_tone_pending;
@@ -128,9 +132,10 @@ void app_main(void)
                  esp_err_to_name(security_result));
     }
 
+    esp_err_t sync_result = ESP_ERR_INVALID_STATE;
     const esp_err_t journal_result = keyvalet_journal_init();
     if (journal_result == ESP_OK) {
-        const esp_err_t sync_result = keyvalet_journal_sync_init();
+        sync_result = keyvalet_journal_sync_init();
         if (sync_result != ESP_OK) {
             ESP_LOGE(TAG, "Durable journal synchronization cursor unavailable: %s",
                      esp_err_to_name(sync_result));
@@ -194,6 +199,26 @@ void app_main(void)
                      esp_err_to_name(chirp_result));
         }
     }
+
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    keyvalet_lock_status_t outputs={0}; keyvalet_tls_status_t identity; keyvalet_tls_status_get(&identity);
+    keyvalet_journal_stats_t journal_health={0};
+    keyvalet_trial_health_t health={
+        .security=security_result==ESP_OK,.settings=settings_result==ESP_OK&&keyvalet_settings_healthy(),
+        .journal=journal_result==ESP_OK&&keyvalet_journal_get_stats(&journal_health)==ESP_OK&&journal_health.health!=KEYVALET_JOURNAL_UNAVAILABLE,
+        .replay=security_result==ESP_OK,.tls=tls_result==ESP_OK&&web_result==ESP_OK&&identity.available
+            &&((!keyvalet_security_is_enrolled()&&keyvalet_security_trust_storage()!=KEYVALET_TRUST_M5_IMPORT_REQUIRED)||identity.active),
+        .controller=apply_settings_result==ESP_OK,.compatible=sync_result==ESP_OK&&keyvalet_maintenance_healthy(),
+        .outputs_inactive=keyvalet_lock_status_get(&outputs)==ESP_OK&&outputs.phase==KEYVALET_LOCK_PHASE_READY&&!outputs.active[0]&&!outputs.active[1],
+#ifdef CONFIG_KEYVALET_RECOVERY_ONLY
+        .recovery=true,
+#endif
+    };
+    const esp_err_t trial=keyvalet_trial_confirm(&health);
+    ESP_LOGI(TAG,"M6 local health/trial confirmation: %s; operational use inhibited",esp_err_to_name(trial));
+#else
+    (void)sync_result;
+#endif
 
     const esp_err_t network_result = keyvalet_network_manager_start(
         network_connection_changed, NULL);

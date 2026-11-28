@@ -61,6 +61,19 @@ int test_reboot(void)
     return keyvalet_tls_identity_init();
 }
 void test_reset(void) { memset(durable, 0, sizeof(durable)); assert(test_reboot() == ESP_OK); }
+int test_identity_preserved(void) {
+    cell_t before[3]; memcpy(before,durable,sizeof(before));
+    int active=s_active; uint32_t generation=s_status.generation;
+    return test_reboot()==ESP_OK&&s_active==active&&s_status.generation==generation
+        &&!memcmp(before,durable,sizeof(before));
+}
+int test_fingerprint(unsigned kind,uint8_t out[32]) {
+    keyvalet_tls_public_status_t status;
+    if(keyvalet_tls_public_status_get(&status)!=ESP_OK||!status.fingerprints_valid)return -1;
+    if(kind>2)return -1;
+    memcpy(out,kind==0?status.spki_sha256:kind==1?status.leaf_sha256:status.chain_sha256,32);
+    return 0;
+}
 void test_failure(int value) { failure = value; }
 void test_clock(int64_t value, int valid) { utc = value; clock_valid = valid; }
 void test_micros(int64_t value) { micros = value; }
@@ -75,6 +88,8 @@ int test_export(int candidate, char *csr, char *public_key)
 int test_ready(void) { keyvalet_tls_status_t status; keyvalet_tls_status_get(&status); return status.ready; }
 int test_writable(void) { keyvalet_tls_status_t status; keyvalet_tls_status_get(&status); return status.writable; }
 unsigned test_generation(void) { keyvalet_tls_status_t status; keyvalet_tls_status_get(&status); return status.generation; }
+unsigned test_candidate_generation(void){keyvalet_tls_public_status_t s;assert(keyvalet_tls_public_status_get(&s)==ESP_OK);return s.candidate_generation;}
+int test_candidate_fingerprint(unsigned kind,uint8_t out[32]){keyvalet_tls_public_status_t s;if(keyvalet_tls_public_status_get(&s)!=ESP_OK||!s.candidate_same_key||!s.candidate_has_chain)return -1;memcpy(out,kind==0?s.candidate_leaf_sha256:kind==1?s.candidate_chain_sha256:s.candidate_pem_sha256,32);return 0;}
 static void capture(const char *const *values, size_t count)
 {
     cJSON *array = cJSON_CreateStringArray(values, (int)count);
