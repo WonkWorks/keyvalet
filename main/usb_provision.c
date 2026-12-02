@@ -18,6 +18,7 @@
 #include "tls_identity.h"
 #include "tls_usb.h"
 #include "admin_usb.h"
+#include "bootstrap_usb.h"
 #ifdef CONFIG_KEYVALET_DIAGNOSTICS
 #include "diagnostic_console.h"
 #endif
@@ -81,6 +82,12 @@ static void tls_reply(const char *const *strings, size_t count)
 {
     result(KEYVALET_TLS_USB_RPC, strings, count);
 }
+#ifdef CONFIG_KEYVALET_FOUNDATION
+static void bootstrap_reply(const char *const *strings, size_t count)
+{
+    result(KEYVALET_BOOTSTRAP_USB_RPC, strings, count);
+}
+#endif
 
 static void network_result(keyvalet_network_provision_event_t event,
     keyvalet_network_error_t error, const keyvalet_network_scan_result_t *entry)
@@ -112,6 +119,7 @@ static void handle_improv(const uint8_t *bytes)
     const uint8_t command = payload[0];
 #ifdef CONFIG_KEYVALET_FOUNDATION
     if(command==KEYVALET_ADMIN_USB_RPC){if(!keyvalet_admin_usb_handle(payload+2,length-2,tls_reply))single_byte(2,1);return;}
+    if(command==KEYVALET_BOOTSTRAP_USB_RPC){if(!keyvalet_bootstrap_usb_handle(payload+2,length-2,bootstrap_reply))single_byte(2,1);return;}
 #endif
     if (command == KEYVALET_TLS_USB_RPC) {
         if (!keyvalet_tls_usb_handle(payload + 2, length - 2, tls_reply)) single_byte(2, 1);
@@ -194,6 +202,7 @@ static void usb_task(void *context)
             keyvalet_tls_usb_expire();
 #ifdef CONFIG_KEYVALET_FOUNDATION
             keyvalet_admin_usb_expire();
+            keyvalet_bootstrap_usb_expire();
 #endif
             if (parser.used && esp_timer_get_time() / 1000 - parser.last_byte_ms > 1000)
                 memset(&parser, 0, sizeof(parser));

@@ -8,6 +8,9 @@ import shutil
 from package_firmware import checked_image, PARTITION_SHA256, PARTITIONS, require
 from maintenance_manifest import capability,manifest as ota_manifest
 
+def bootstrap_capability(recovery):
+    return b'KVM6USB1' + bytes([2 if recovery else 1,1,1,1,1,1]) + bytes(18)
+
 def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -34,6 +37,8 @@ def inspect(build, variant):
     require(descriptor[16:48].split(b'\0')[0].decode() == version, 'Actual image version differs')
     require(0 < app.stat().st_size <= 0x280000, 'Application exceeds slot')
     require(app.read_bytes().count(capability(variant=='recovery'))==1, 'Missing/ambiguous maintenance compatibility declaration')
+    require(app.read_bytes().count(bootstrap_capability(variant=='recovery'))==1,
+            'Missing/ambiguous protected bootstrap USB capability')
     require(0 < boot.stat().st_size and (boot.stat().st_size + 4095)//4096*4096 <= 0x8000, 'Bootloader erase extent overlaps table')
     return app, boot
 
@@ -46,9 +51,10 @@ def package(normal, recovery, output, release_id=None):
     release_id=release_id or ('keyvalet-m6-offline-'+sha(normal_app)[:16])
     ota={'normal.ota.manifest':ota_manifest(normal_app.read_bytes(),False,release_id,PARTITION_SHA256),
          'recovery.ota.manifest':ota_manifest(recovery_app.read_bytes(),True,release_id,PARTITION_SHA256)}
-    manifest = {'schema':'keyvalet-commissioned-bootstrap-v1','firmware':'0.6.0-m6',
+    manifest = {'schema':'keyvalet-commissioned-bootstrap-v2','firmware':'0.6.0-m6',
         'hardware':'keyvalet-v0.4.2','chip':'esp32c6','esp_idf':'v5.5.5','flash_bytes':8388608,
         'flash_mode':'dio','flash_frequency_mhz':80,'bootloader_rollback':True,
+        'bootstrap_usb_protocol':'KEYVALET-BOOTSTRAP-V1;M5-authority;physical-release;select-adopt-only',
         'partitions':[{'name':p[0],'type':p[1],'subtype':p[2],'offset':p[3],'bytes':p[4]} for p in PARTITIONS],
         'files':{name:{'bytes':p.stat().st_size,'sha256':sha(p)} for name,p in files.items()},
         'variants':{'keyvalet-m6-normal.bin':'inhibited-normal','keyvalet-m6-recovery.bin':'recovery-no-actuation'},
@@ -58,7 +64,7 @@ def package(normal, recovery, output, release_id=None):
             'journal':[1],'journal_history':[2],'replay_marker':[2],'tls':[1],'wifi':[1]},
         'migration_automatic':False,'operational_enabled':False,'ota_transfer_implemented':True,
         'maintenance_release_id':release_id,'maintenance_state_format':1,
-        'ota_policy':'separately authorized recovery entry, recovery-only normal staging, separately authorized trial selection',
+        'ota_policy':'guarded ROM normal staging with independent readback; signed physically confirmed recovery trial selection',
         'lan_tls_renewal':'existing key, generation/hash checked candidate, separate listener handoff',
         'protocol_capabilities':{'readiness_v1':True,'operational_diagnostics_v1':True,
             'maintenance_diagnostic_transport':True,'policy_enable_transition':True,'admin_v1':True,
@@ -78,10 +84,12 @@ def package(normal, recovery, output, release_id=None):
         'legacy_boundary':'512-byte schema-2 aggregate under keyvalet/trust_v1; no legacy fallback',
         'ordering':['bench qualification and ROM recovery prerequisites','recovery-only app bootstrap under old loader; manual recovery only',
             'verify local health and SDK VALID selection','replace and verify rollback loader; not power-loss safe',
-            'authenticated recovery-only inactive normal-slot transfer','SDK normal trial selection','full local health confirmation',
-            'separately authorized migration after compatible normal/recovery verification'],
+            'guarded ROM inactive normal-slot write and independent readback',
+            'M5-authorized physical USB recovery trial selection','SDK normal trial boot and full local health confirmation',
+            'separate M5-authorized physical USB lifecycle adoption after compatible normal/recovery verification'],
         'forbidden_writes':['partition-table','factory otadata','nvs','phy_init','journal','replay_nvs','tls_nvs'],
         'recovery_prerequisites':['stable bench power','verified ROM download access','exact original bootloader/app/table identities',
+            'accepted full physical UID and M5 authority fingerprint','existing M5 authority signature and five-second physical confirmation',
             'independent write readback','no erase-all','no private-data export'],
         'installation_authorized':False}
     manifest['files'].update({name:{'bytes':len(data),'sha256':hashlib.sha256(data).hexdigest()} for name,data in ota.items()})

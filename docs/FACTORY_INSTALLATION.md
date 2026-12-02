@@ -2,10 +2,10 @@
 
 **M6/v0.6.0 commissioned-device boundary:** do not use these historical factory
 or both-slot replacement plans on commissioned Prototype 2. Use the separately
-reviewed [M6 foundation contract](M6_FOUNDATION.md): preserve TLS/Wi-Fi identity,
+reviewed [M6 bootstrap installer procedure](M6_BOOTSTRAP_INSTALLER.md) and
+[foundation contract](M6_FOUNDATION.md): preserve TLS/Wi-Fi identity,
 bootstrap compatible recovery, verify the rollback loader, validate the normal
-trial, then explicitly adopt the existing authority. The M6 package is local and
-not an installer. Genuine factory reset and its interruption-safe procedure remain
+trial, then explicitly adopt the existing authority. Genuine factory reset and its interruption-safe procedure remain
 future, separately authorized work; no reset is implemented here.
 
 This is the firmware-side installation contract for the sole KeyValet v0.4.2

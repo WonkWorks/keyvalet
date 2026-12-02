@@ -5,6 +5,7 @@
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include "mbedtls/ecdsa.h"
 #include "../main/security.c"
 #include "replay_record.h"
 
@@ -14,6 +15,24 @@ static uint8_t pending[512];
 static size_t pending_size;
 static bool pair_valid=true, maintenance;
 static keyvalet_lifecycle_t proposal;
+static int fixture_rng(void *context,unsigned char *out,size_t n) {
+    (void)context; memset(out,0,n); out[n-1]=7; return 0;
+}
+static void bootstrap_signature(const char *message,char result[129]) {
+    uint8_t hash[32],raw[64]; mbedtls_ecp_group group;mbedtls_mpi private_key,r,s;
+    mbedtls_ecp_group_init(&group);mbedtls_mpi_init(&private_key);
+    mbedtls_mpi_init(&r);mbedtls_mpi_init(&s);
+    assert(!mbedtls_ecp_group_load(&group,MBEDTLS_ECP_DP_SECP256R1));
+    assert(!mbedtls_mpi_lset(&private_key,1));
+    assert(!mbedtls_sha256((const uint8_t*)message,strlen(message),hash,0));
+    assert(!mbedtls_ecdsa_sign(&group,&r,&s,&private_key,hash,32,fixture_rng,NULL));
+    assert(!mbedtls_mpi_write_binary(&r,raw,32));
+    assert(!mbedtls_mpi_write_binary(&s,raw+32,32));
+    static const char digits[]="0123456789abcdef";
+    for(size_t i=0;i<64;i++){result[2*i]=digits[raw[i]>>4];result[2*i+1]=digits[raw[i]&15];}
+    result[128]=0;
+    mbedtls_mpi_free(&s);mbedtls_mpi_free(&r);mbedtls_mpi_free(&private_key);mbedtls_ecp_group_free(&group);
+}
 
 SemaphoreHandle_t xSemaphoreCreateMutex(void) {
     SemaphoreHandle_t m=malloc(sizeof(*m));assert(m&&!pthread_mutex_init(m,NULL));return m;
@@ -72,6 +91,13 @@ static void lifecycle_boot(void) {
     assert(keyvalet_security_trust_storage()==KEYVALET_TRUST_LIFECYCLE);
     keyvalet_lifecycle_t read;
     assert(keyvalet_security_lifecycle_get(&read)&&!read.enabled);
+    if(proposal.state==KEYVALET_LC_ENROLLED){
+        keyvalet_lifecycle_t durable_read;
+        assert(keyvalet_security_bootstrap_adopted(&durable_read)==ESP_OK);
+        assert(!memcmp(&durable_read,&read,sizeof(read)));
+    }else assert(keyvalet_security_bootstrap_adopted(&read)!=ESP_OK);
+    uint8_t key[65],legacy_fp[32],record[32];
+    assert(keyvalet_security_bootstrap_legacy(key,legacy_fp,record)!=ESP_OK);
     assert(!memcmp(read.active_key,proposal.active_key,65));
     assert(!memcmp(read.active_fingerprint,proposal.active_fingerprint,32));
     assert(keyvalet_security_is_enrolled()==(proposal.state!=KEYVALET_LC_DEAUTHORIZED));
@@ -92,6 +118,18 @@ static void import_boot(void) {
     assert(!keyvalet_security_is_enrolled());
     keyvalet_lifecycle_t output;
     assert(!keyvalet_security_lifecycle_get(&output));
+    assert(keyvalet_security_bootstrap_adopted(&output)!=ESP_OK);
+    uint8_t public_key[65],fp[32],record[32];
+    assert(keyvalet_security_bootstrap_legacy(public_key,fp,record)==ESP_OK);
+    assert(!memcmp(public_key,proposal.active_key,65));
+    assert(!memcmp(fp,proposal.active_fingerprint,32));
+    char signature[129];const char *message="KEYVALET-BOOTSTRAP-V1\nfixture\n";
+    bootstrap_signature(message,signature);
+    assert(keyvalet_security_bootstrap_verify(fp,record,message,signature)==ESP_OK);
+    fp[0]^=1;assert(keyvalet_security_bootstrap_verify(fp,record,message,signature)!=ESP_OK);fp[0]^=1;
+    record[0]^=1;assert(keyvalet_security_bootstrap_verify(fp,record,message,signature)!=ESP_OK);record[0]^=1;
+    assert(keyvalet_security_bootstrap_verify(fp,record,"KEYVALET-BOOTSTRAP-V1\nreplay\n",signature)!=ESP_OK);
+    assert(keyvalet_security_bootstrap_verify(fp,record,"KEYVALET-ADMIN-V1\nfixture\n",signature)!=ESP_OK);
     pair_valid=false;
     assert(keyvalet_security_migrate_lifecycle(&proposal,adopt,&proposal)!=ESP_OK);
     pair_valid=true;

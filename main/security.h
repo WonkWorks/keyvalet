@@ -48,6 +48,15 @@ esp_err_t keyvalet_security_create_lifecycle(const keyvalet_lifecycle_t *state,
     keyvalet_fresh_authorizer_t authorize, void *context);
 esp_err_t keyvalet_security_migrate_lifecycle(const keyvalet_lifecycle_t *state,
     keyvalet_migration_authorizer_t authorize, void *context);
+/* BOOTSTRAP-USB-V1 only. This bounded read exposes the historical public key
+ * and record hash after validation; M5 remains unavailable to runtime auth. */
+esp_err_t keyvalet_security_bootstrap_legacy(uint8_t public_key[65],
+    uint8_t fingerprint[32], uint8_t record_sha256[32]);
+esp_err_t keyvalet_security_bootstrap_verify(const uint8_t fingerprint[32],
+    const uint8_t record_sha256[32], const char *canonical,
+    const char *signature_hex);
+/* Read-only post-reboot evidence; never authorizes another bootstrap. */
+esp_err_t keyvalet_security_bootstrap_adopted(keyvalet_lifecycle_t *state);
 /* Only the physically protected USB receiver may call this first-use operation.
  * No NVS write; candidate expires in at most 300 seconds or on enrollment failure. */
 esp_err_t keyvalet_security_stage_enrollment_key(const char *public_key_hex,

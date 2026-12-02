@@ -14,12 +14,34 @@
 #include <stdio.h>
 #include <string.h>
 static atomic_uint s_arm_generation,s_confirm_generation,s_confirm_second;
-bool keyvalet_admin_usb_physical_armed(void){return atomic_load(&s_arm_generation)!=0;}
+static atomic_uint s_bootstrap_generation,s_bootstrap_confirm,s_bootstrap_second;
+static atomic_uint s_bootstrap_arm_ms;
+bool keyvalet_admin_usb_physical_armed(void){return atomic_load(&s_arm_generation)!=0||atomic_load(&s_bootstrap_generation)!=0;}
 void keyvalet_admin_usb_button_release(uint32_t held){
     unsigned generation=atomic_load(&s_arm_generation);
-    if(held>=10000){atomic_store(&s_confirm_generation,0);return;}
+    unsigned bootstrap=atomic_load(&s_bootstrap_generation);
+    if(held>=10000){atomic_store(&s_confirm_generation,0);atomic_store(&s_bootstrap_confirm,0);return;}
     if(generation&&held>=5000){atomic_store(&s_confirm_second,(unsigned)(esp_timer_get_time()/1000000));atomic_store(&s_confirm_generation,generation);}
+    unsigned now_ms=(unsigned)(esp_timer_get_time()/1000);
+    if(bootstrap&&held>=5000&&now_ms-held>=atomic_load(&s_bootstrap_arm_ms)){
+        atomic_store(&s_bootstrap_second,now_ms/1000);
+        atomic_store(&s_bootstrap_confirm,bootstrap);
+    }
 }
+bool keyvalet_admin_usb_bootstrap_arm(void){
+    if(atomic_load(&s_bootstrap_generation))return false;
+    atomic_store(&s_bootstrap_confirm,0);
+    atomic_store(&s_bootstrap_arm_ms,(unsigned)(esp_timer_get_time()/1000));
+    atomic_store(&s_bootstrap_generation,1);
+    return true;
+}
+bool keyvalet_admin_usb_bootstrap_consume(void){
+    unsigned generation=atomic_exchange(&s_bootstrap_generation,0);
+    unsigned confirmed=atomic_exchange(&s_bootstrap_confirm,0);
+    unsigned now=(unsigned)(esp_timer_get_time()/1000000);
+    return generation&&confirmed==generation&&now-atomic_load(&s_bootstrap_second)<=15;
+}
+void keyvalet_admin_usb_bootstrap_cancel(void){atomic_store(&s_bootstrap_generation,0);atomic_store(&s_bootstrap_confirm,0);}
 #ifdef CONFIG_KEYVALET_RECOVERY_ONLY
 static SemaphoreHandle_t s_lock;
 static unsigned s_generation,s_intent;

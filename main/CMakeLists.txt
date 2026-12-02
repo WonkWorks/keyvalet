@@ -2,6 +2,7 @@ set(keyvalet_sources
     "app_main.c"
     "lifecycle.c"
     "bootstrap.c"
+    "bootstrap_usb.c"
     "protocol_json.c"
     "readiness.c"
     "readiness_service.c"

@@ -6,11 +6,15 @@
 #include "esp_image_format.h"
 #include "mbedtls/sha256.h"
 
+static bool s_local_health_confirmed;
+bool keyvalet_bootstrap_local_health_confirmed(void) { return s_local_health_confirmed; }
+
 bool keyvalet_trial_health_valid(const keyvalet_trial_health_t *h) {
     return h && h->security && h->settings && h->journal && h->replay && h->tls
         && h->controller && h->outputs_inactive && h->compatible;
 }
 esp_err_t keyvalet_trial_confirm(const keyvalet_trial_health_t *h) {
+    s_local_health_confirmed=false;
     if (!keyvalet_trial_health_valid(h)) return ESP_ERR_INVALID_STATE;
 #ifdef CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE
     if (h->recovery !=
@@ -23,16 +27,30 @@ esp_err_t keyvalet_trial_confirm(const keyvalet_trial_health_t *h) {
     esp_ota_img_states_t state;
     esp_err_t e=esp_ota_get_state_partition(esp_ota_get_running_partition(),&state);
     if(e!=ESP_OK)return e;
-    if(state==ESP_OTA_IMG_PENDING_VERIFY)
-        return esp_ota_mark_app_valid_cancel_rollback();
+    if(state==ESP_OTA_IMG_PENDING_VERIFY){
+        e=esp_ota_mark_app_valid_cancel_rollback();
+        s_local_health_confirmed=e==ESP_OK&&
+            esp_ota_get_state_partition(esp_ota_get_running_partition(),&state)==ESP_OK&&
+            state==ESP_OTA_IMG_VALID;
+        if(e==ESP_OK&&!s_local_health_confirmed)e=ESP_ERR_INVALID_STATE;
+        return e;
+    }
 #ifdef CONFIG_KEYVALET_RECOVERY_ONLY
     /* Bootstrap health can establish recovery VALID under the old loader;
      * normal firmware must see a real pending-verification trial. */
-    if(state==ESP_OTA_IMG_NEW || state==ESP_OTA_IMG_UNDEFINED)
-        return esp_ota_mark_app_valid_cancel_rollback();
+    if(state==ESP_OTA_IMG_NEW || state==ESP_OTA_IMG_UNDEFINED){
+        e=esp_ota_mark_app_valid_cancel_rollback();
+        s_local_health_confirmed=e==ESP_OK&&
+            esp_ota_get_state_partition(esp_ota_get_running_partition(),&state)==ESP_OK&&
+            state==ESP_OTA_IMG_VALID;
+        if(e==ESP_OK&&!s_local_health_confirmed)e=ESP_ERR_INVALID_STATE;
+        return e;
+    }
 #endif
-    return state==ESP_OTA_IMG_VALID?ESP_OK:ESP_ERR_INVALID_STATE;
+    s_local_health_confirmed=state==ESP_OTA_IMG_VALID;
+    return s_local_health_confirmed?ESP_OK:ESP_ERR_INVALID_STATE;
 #else
+    s_local_health_confirmed=true;
     return ESP_OK;
 #endif
 }

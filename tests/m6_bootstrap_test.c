@@ -14,7 +14,7 @@ const esp_partition_t *esp_ota_get_next_update_partition(const esp_partition_t*p
 esp_err_t esp_ota_get_state_partition(const esp_partition_t*p,esp_ota_img_states_t*s){(void)p;*s=state;return ESP_OK;}
 esp_err_t esp_ota_get_partition_description(const esp_partition_t*p,esp_app_desc_t*d){memset(d,0,sizeof(*d));strcpy(d->project_name,"keyvalet");strcpy(d->idf_ver,"v5.5.5");strcpy(d->version,p==&a?"0.6.0-m6-normal":"0.6.0-m6-recovery");return ESP_OK;}
 esp_err_t esp_image_verify(int m,const esp_partition_pos_t*p,esp_image_metadata_t*d){(void)m;(void)p;d->image_len=16;return image_ok?ESP_OK:ESP_FAIL;}
-esp_err_t esp_ota_mark_app_valid_cancel_rollback(void){confirmed++;return ESP_OK;}
+esp_err_t esp_ota_mark_app_valid_cancel_rollback(void){confirmed++;state=ESP_OTA_IMG_VALID;return ESP_OK;}
 esp_err_t esp_ota_set_boot_partition(const esp_partition_t*p){assert(p==&a);selected++;return ESP_OK;}
 esp_err_t esp_partition_read(const esp_partition_t*p,size_t o,void*bfr,size_t n){assert(p==&a&&o+n<=16);memset(bfr,7,n);return ESP_OK;}
 static bool allow(const uint8_t*h,size_t n,void*c){(void)h;return n==16&&c;}
@@ -24,8 +24,8 @@ int main(void){
     h.recovery=true;
 #endif
     bool *checks[]={&h.security,&h.settings,&h.journal,&h.replay,&h.tls,&h.controller,&h.outputs_inactive,&h.compatible};
-    for(unsigned i=0;i<8;i++){*checks[i]=false;assert(keyvalet_trial_confirm(&h)!=ESP_OK&&confirmed==0);*checks[i]=true;}
-    assert(keyvalet_trial_confirm(&h)==ESP_OK&&confirmed==1);h.recovery=!h.recovery;assert(keyvalet_trial_confirm(&h)!=ESP_OK);
+    for(unsigned i=0;i<8;i++){*checks[i]=false;assert(keyvalet_trial_confirm(&h)!=ESP_OK&&confirmed==0);assert(!keyvalet_bootstrap_local_health_confirmed());*checks[i]=true;}
+    assert(keyvalet_trial_confirm(&h)==ESP_OK&&confirmed==1&&keyvalet_bootstrap_local_health_confirmed());h.recovery=!h.recovery;assert(keyvalet_trial_confirm(&h)!=ESP_OK&& !keyvalet_bootstrap_local_health_confirmed());
     h.recovery=!h.recovery;
     state=ESP_OTA_IMG_NEW;
 #ifdef CONFIG_KEYVALET_RECOVERY_ONLY

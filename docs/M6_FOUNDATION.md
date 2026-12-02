@@ -1,5 +1,10 @@
 # M6 bootstrap and lifecycle foundation
 
+The subsequent guarded ROM installer and signed physical USB bridge are documented
+in [M6_BOOTSTRAP_INSTALLER.md](M6_BOOTSTRAP_INSTALLER.md). Historical "not
+implemented" statements below describe the original foundation checkpoint,
+not the later installer checkpoint. Hardware installation remains unqualified.
+
 The subsequent [ADMIN-V1 pass](M6_ADMIN_LIFECYCLE.md) implements firmware-side
 policy and authority lifecycle administration on these same storage foundations.
 It does not authorize physical migration or remove the hard actuation inhibit.

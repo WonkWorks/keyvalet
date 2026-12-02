@@ -388,13 +388,70 @@ esp_err_t keyvalet_security_migrate_lifecycle(const keyvalet_lifecycle_t *state,
     if(strcmp(uid,state->uid)||keyvalet_lock_maintenance_begin()!=ESP_OK)return ESP_ERR_INVALID_STATE;
     xSemaphoreTake(s_lock,portMAX_DELAY);
     if(!s_ready||s_trust_storage!=KEYVALET_TRUST_M5_IMPORT_REQUIRED){xSemaphoreGive(s_lock);keyvalet_lock_maintenance_end();return ESP_ERR_INVALID_STATE;}
-    /* No handler calls this boundary. Explicit authorized integration is deferred.
-     * Any attempted persistence failure latches security off until reboot. */
+    /* Any attempted persistence failure latches security off until reboot. */
     esp_err_t e=keyvalet_lifecycle_migrate(s_nvs,state,authorize,context);
     s_ready=false;
     xSemaphoreGive(s_lock); keyvalet_lock_maintenance_end(); return e;
 #else
     (void)state;(void)authorize;(void)context;return ESP_ERR_NOT_ALLOWED;
+#endif
+}
+
+esp_err_t keyvalet_security_bootstrap_legacy(uint8_t public_key[65],
+    uint8_t fingerprint[32], uint8_t record_sha256[32]) {
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    if (!s_lock || !public_key || !fingerprint || !record_sha256)
+        return ESP_ERR_INVALID_ARG;
+    uint8_t raw[104]; size_t size=sizeof(raw); char uid[22];
+    if (hardware_uid(uid)!=ESP_OK) return ESP_FAIL;
+    xSemaphoreTake(s_lock,portMAX_DELAY);
+    esp_err_t e=ESP_ERR_NOT_ALLOWED;
+    if (s_ready && s_trust_storage==KEYVALET_TRUST_M5_IMPORT_REQUIRED &&
+        nvs_get_blob(s_nvs,TRUST_KEY,raw,&size)==ESP_OK && size==sizeof(raw) &&
+        keyvalet_lifecycle_legacy(raw,size,uid,public_key) &&
+        !mbedtls_sha256(public_key,65,fingerprint,0) &&
+        !mbedtls_sha256(raw,size,record_sha256,0)) e=ESP_OK;
+    xSemaphoreGive(s_lock);
+    return e;
+#else
+    (void)public_key;(void)fingerprint;(void)record_sha256;
+    return ESP_ERR_NOT_ALLOWED;
+#endif
+}
+
+esp_err_t keyvalet_security_bootstrap_verify(const uint8_t fingerprint[32],
+    const uint8_t record_sha256[32], const char *canonical,
+    const char *signature_hex) {
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    uint8_t key[65],actual_fp[32],actual_record[32];
+    if (!fingerprint || !record_sha256 || !canonical || !signature_hex ||
+        strncmp(canonical,"KEYVALET-BOOTSTRAP-V1\n",
+                sizeof("KEYVALET-BOOTSTRAP-V1\n")-1) ||
+        keyvalet_security_bootstrap_legacy(key,actual_fp,actual_record)!=ESP_OK ||
+        memcmp(fingerprint,actual_fp,32) || memcmp(record_sha256,actual_record,32))
+        return ESP_ERR_NOT_ALLOWED;
+    return verify_signature(key,canonical,signature_hex);
+#else
+    (void)fingerprint;(void)record_sha256;(void)canonical;(void)signature_hex;
+    return ESP_ERR_NOT_ALLOWED;
+#endif
+}
+
+esp_err_t keyvalet_security_bootstrap_adopted(keyvalet_lifecycle_t *state) {
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    if (!state || !s_lock) return ESP_ERR_INVALID_ARG;
+    uint8_t raw[512],cached[512]; size_t size=sizeof(raw);
+    xSemaphoreTake(s_lock,portMAX_DELAY);
+    esp_err_t e=ESP_ERR_NOT_ALLOWED;
+    if (s_ready && s_lifecycle_loaded && s_lifecycle.state==KEYVALET_LC_ENROLLED &&
+        s_lifecycle.authority_epoch==1 && s_lifecycle.policy_revision==1 &&
+        !s_lifecycle.enabled && keyvalet_lifecycle_encode(&s_lifecycle,cached) &&
+        nvs_get_blob(s_nvs,TRUST_KEY,raw,&size)==ESP_OK && size==sizeof(raw) &&
+        !memcmp(raw,cached,sizeof(raw))) {*state=s_lifecycle;e=ESP_OK;}
+    xSemaphoreGive(s_lock);
+    return e;
+#else
+    (void)state; return ESP_ERR_NOT_ALLOWED;
 #endif
 }
 

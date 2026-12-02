@@ -28,6 +28,10 @@ with tempfile.TemporaryDirectory(prefix='keyvalet-m6-package-') as directory:
     assert a['offsets'] == {'bootloader': 0, 'partition_table': 32768,
                             'application_slots': [65536, 2686976]}
     assert not a['installation_authorized'] and not a['migration_automatic']
+    assert a['schema']=='keyvalet-commissioned-bootstrap-v2'
+    assert 'guarded ROM normal staging' in a['ota_policy']
+    assert any('M5-authorized physical USB recovery trial selection' == step for step in a['ordering'])
+    assert any('M5-authorized physical USB lifecycle adoption' in step for step in a['ordering'])
     assert a['compatibility_policy']['operational_trust'] == 'lifecycle-schema-2-only'
     assert a['compatibility_policy']['rollback'] == 'compatible v0.6.0 normal/recovery only'
     assert a['storage_readers']['trust'] == [2] and a['storage_readers']['m5_trust_import'] == [1]
