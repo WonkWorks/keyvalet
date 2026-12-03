@@ -4,8 +4,9 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+from host_dependencies import sdk, libraries
 ROOT=Path(__file__).resolve().parents[1]
-IDF=Path(os.environ['IDF_PATH'])
+IDF=sdk()
 with tempfile.TemporaryDirectory(prefix='keyvalet-m6-channels-') as tmp:
     for name,sources in [
         ('settings',['tests/m6_channels_settings_test.c','main/settings_format.c','main/settings_schema.c','main/replay_record.c','main/replay_window.c']),
@@ -20,7 +21,7 @@ with tempfile.TemporaryDirectory(prefix='keyvalet-m6-channels-') as tmp:
             '-I'+str(ROOT/'tests/host_stubs'),'-I'+str(ROOT/'main'),
             '-I'+str(IDF/'components/json/cJSON'),'-I'+str(IDF/'components/mbedtls/mbedtls/include'),
             *[str(ROOT/s) for s in sources],str(IDF/'components/json/cJSON/cJSON.c'),
-            '/tmp/keyvalet-m11c-mbedtls/library/libmbedcrypto.a','-lpthread','-o',str(binary)]
+            *libraries('mbedcrypto'),'-lpthread','-o',str(binary)]
         if name=='controller':
             # Controller policy must be exercised past its global test stub;
             # real normal/recovery structural inhibits are separate fixtures.

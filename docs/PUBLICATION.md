@@ -133,18 +133,23 @@ not a second SDK installer. For example, after SDK activation:
 python3 -B tests/config_http_test.py
 python3 -B tests/journal_json_test.py
 python3 -B tests/ws_receive_test.py
-python3 -B tests/tls_identity_test.py --mbedtls-build /tmp/keyvalet-m11c-mbedtls
+python3 -B tests/tls_identity_test.py
 ```
 
-The last argument is a host-test dependency directory, not firmware. If absent,
-prepare host libraries from the pinned SDK's mbedTLS sources, not a replacement
-SDK or firmware build (choose an unused output directory):
+Host tests use `KEYVALET_MBEDTLS_BUILD`, defaulting to ignored
+`build-host-mbedtls` in the checkout. Prepare libraries from the pinned SDK's
+mbedTLS sources (no download or firmware/device operation):
 
 ```sh
-cmake -S "$IDF_PATH/components/mbedtls/mbedtls" -B /tmp/keyvalet-m11c-mbedtls \
-  -DENABLE_TESTING=OFF -DENABLE_PROGRAMS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON
-cmake --build /tmp/keyvalet-m11c-mbedtls
+export KEYVALET_MBEDTLS_BUILD=/absolute/path/to/host-mbedtls-build
+python3 -B tests/host_dependencies.py --build
+python3 -B tests/run_m6_checks.py
 ```
+
+The resolver checks the exact ESP-IDF v5.5.5 checkout, host compiler, CMake source
+directory and PIC archives, and gives a setup command if dependencies are absent.
+Bootstrap qualification, including two clean checkouts and independent firmware
+builds, is documented in [M6_BOOTSTRAP_INSTALLER.md](M6_BOOTSTRAP_INSTALLER.md).
 
 The tracked-tree audit includes sources, documentation, fixtures, notices, the
 nine release assets and corresponding-source record. A residual bench SSID was

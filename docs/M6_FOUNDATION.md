@@ -34,8 +34,9 @@ git diff --check
 ```
 
 Use new build/config paths for independent reproduction; never overwrite an
-accepted package. Host tests use the existing IDF-compatible host mbedTLS archive
-at `/tmp/keyvalet-m11c-mbedtls/library/libmbedcrypto.a`. Test signing material is
+accepted package. Host tests resolve SDK-built mbedTLS archives through
+`KEYVALET_MBEDTLS_BUILD` (default: ignored `build-host-mbedtls`); prepare them with
+`python tests/host_dependencies.py --build`. Test signing material is
 generated only in temporary directories, not loaded from repository credentials.
 The identity-preservation refinement uses `build-m6-adoption-normal` and
 `build-m6-adoption-recovery`, with matching new `/tmp/` SDKCONFIG paths, and a new

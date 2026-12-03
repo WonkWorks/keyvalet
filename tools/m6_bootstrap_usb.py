@@ -85,6 +85,35 @@ class UsbDevice:
         raise RuntimeError("USB timeout; result is uncertain; inspect after reboot")
 
 
+def capture_recovery_health(package, port, uid):
+    """Collect only live evidence over the explicit physical USB channel.
+
+    No saved receipt or operator-supplied JSON is accepted by the installer.
+    The same invocation then checks the evidence against ROM code/OTA reads.
+    """
+    nonce = secrets.token_bytes(16)
+    image_hash = hashlib.sha256(package.image('recovery')).digest()
+    request = b'\x04' + nonce + bytes.fromhex(package.sha256) + image_hash + \
+        struct.pack('<I',len(package.image('recovery')))
+    fd = open_serial(port)
+    try:
+        response = UsbDevice(fd).rpc(request)
+    finally:
+        os.close(fd)
+    require(len(response)==1 and re.fullmatch(r'[0-9a-f]{250}',response[0]) is not None,
+            'Missing bounded recovery-health response; older firmware cannot satisfy this gate')
+    raw = bytes.fromhex(response[0])
+    require(raw[:2]==b'\x01\x0f' and raw[2:23]==uid.encode('ascii') and
+            raw[23:39]!=bytes(16) and raw[39:55]==nonce and
+            raw[55:87]==bytes.fromhex(package.sha256) and raw[87:119]==image_hash and
+            raw[123:125]==b'\x02\x02',
+            'Recovery health UID, nonce, package, image, OTA or M5-import state differs')
+    return {'uid':uid,'boot':raw[23:39].hex(),'observed':time.monotonic(),
+            'package_sha256':package.sha256,'image_sha256':image_hash.hex(),
+            'offset':struct.unpack_from('<I',raw,119)[0],'state':raw[123],
+            'trust':raw[124],'flags':raw[1]}
+
+
 def accepted_status(device: UsbDevice, uid: str, fingerprint: str,
                     old_record: str, action: str) -> list[str]:
     response = device.rpc(b"\x00")

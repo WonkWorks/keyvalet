@@ -7,9 +7,10 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+from host_dependencies import sdk, libraries
 
 ROOT=Path(__file__).resolve().parents[1]
-IDF=Path(os.environ['IDF_PATH'])
+IDF=sdk()
 checks=0
 def check(value):
     global checks
@@ -24,7 +25,7 @@ with tempfile.TemporaryDirectory(prefix='keyvalet-readiness-') as directory:
              '-I'+str(ROOT/'tests/readiness_stubs'),'-I'+str(ROOT/'tests/host_stubs'),'-I'+str(ROOT/'main'),
              '-I'+str(IDF/'components/json/cJSON'),'-I'+str(IDF/'components/mbedtls/mbedtls/include'),
              *[str(ROOT/p) for p in ['tests/readiness_fixture.c','main/readiness.c','main/protocol_json.c','main/lifecycle.c','main/replay_record.c','main/replay_window.c','main/diagnostic_snapshot.c','main/device_diagnostics.c','main/connectivity_state.c','main/journal_history.c']],
-             str(IDF/'components/json/cJSON/cJSON.c'),'/tmp/keyvalet-m11c-mbedtls/library/libmbedcrypto.a','-lpthread','-o',str(path)]
+             str(IDF/'components/json/cJSON/cJSON.c'),*libraries('mbedcrypto'),'-lpthread','-o',str(path)]
         subprocess.run(cmd,check=True)
         f=C.CDLL(str(path))
         for name in ('fixture_handle','fixture_identity','fixture_sign','fixture_disconnected_diagnostics'):

@@ -5,6 +5,10 @@
 #include "lifecycle.h"
 #include "security.h"
 #include "tls_identity.h"
+#include "readiness_service.h"
+#include "settings.h"
+#include "maintenance.h"
+#include "journal.h"
 #include "esp_app_desc.h"
 #include "esp_flash.h"
 #include "esp_image_format.h"
@@ -26,7 +30,7 @@ const volatile uint8_t keyvalet_bootstrap_usb_capability[32] __attribute__((used
 #else
     1,
 #endif
-    1,1,1,1,1};
+    1,1,1,1,1,1}; /* byte 14: nonce-bound read-only recovery health v1 */
 
 /* Deliberately separate from ADMIN and LAN enrollment. Physical USB custody,
  * the old P-256 association signature, and exact ROM-installed images are all
@@ -45,6 +49,18 @@ static void hex(const uint8_t *bytes,size_t n,char *out){
 static uint32_t le32(const uint8_t *p){
     return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24;
 }
+#ifdef CONFIG_KEYVALET_RECOVERY_ONLY
+static bool unhex16(const char *text,uint8_t out[16]){
+    if(strlen(text)!=32)return false;
+    for(size_t i=0;i<16;i++){
+        const char *digits="0123456789abcdef";
+        const char *a=strchr(digits,text[2*i]),*b=strchr(digits,text[2*i+1]);
+        if(!a||!b)return false;
+        out[i]=(uint8_t)((a-digits)*16+(b-digits));
+    }
+    return true;
+}
+#endif
 static void clear(void){
     keyvalet_admin_usb_bootstrap_cancel();
     memset(s_begin,0,sizeof(s_begin));memset(s_nonce,0,sizeof(s_nonce));
@@ -92,6 +108,37 @@ static bool loader_hash(size_t size,const uint8_t expected[32]){
     }
     if(ok)ok=mbedtls_sha256_finish(&sha,actual)==0&&!memcmp(actual,expected,32);
     mbedtls_sha256_free(&sha);return ok;
+}
+/* Fixed-size, public, read-only evidence. This does not arm a button or create
+ * a bootstrap session. USB custody is the channel trust boundary; this is not
+ * hardware attestation. The ROM installer obtains it live, never from a file. */
+static bool recovery_health(const uint8_t *body,size_t length,keyvalet_tls_usb_reply_t reply){
+#ifdef CONFIG_KEYVALET_RECOVERY_ONLY
+    keyvalet_journal_stats_t journal={0};keyvalet_lock_status_t outputs={0};
+    if(length!=85||!keyvalet_bootstrap_local_health_confirmed()||
+       !keyvalet_settings_healthy()||!keyvalet_maintenance_healthy()||
+       keyvalet_journal_get_stats(&journal)!=ESP_OK||journal.health==KEYVALET_JOURNAL_UNAVAILABLE||
+       keyvalet_lock_status_get(&outputs)!=ESP_OK||outputs.phase!=KEYVALET_LOCK_PHASE_READY||
+       outputs.active[0]||outputs.active[1])return false;
+    const esp_partition_t *running=esp_ota_get_running_partition();
+    esp_ota_img_states_t state;
+    keyvalet_trust_storage_t trust=keyvalet_security_trust_storage();
+    if(trust==KEYVALET_TRUST_INVALID||!running||esp_ota_get_boot_partition()!=running||
+       esp_ota_get_state_partition(running,&state)!=ESP_OK||state!=ESP_OTA_IMG_VALID||
+       !image_hash(running,le32(body+81),body+49,"0.6.0-m6-recovery"))return false;
+    uint8_t evidence[125]={1,0x0f};char boot[33],encoded[251];
+    const char *uid=keyvalet_tls_device_uid();
+    if(strlen(uid)!=21||!keyvalet_readiness_service_boot(boot)||
+       !unhex16(boot,evidence+23))return false;
+    memcpy(evidence+2,uid,21);memcpy(evidence+39,body+1,16);
+    memcpy(evidence+55,body+17,32);memcpy(evidence+87,body+49,32);
+    for(unsigned i=0;i<4;i++)evidence[119+i]=(uint8_t)(running->address>>(8*i));
+    evidence[123]=(uint8_t)state;evidence[124]=(uint8_t)trust;
+    hex(evidence,sizeof(evidence),encoded);const char *items[]={encoded};reply(items,1);
+    return true;
+#else
+    (void)body;(void)length;(void)reply;return false;
+#endif
 }
 #ifdef CONFIG_KEYVALET_RECOVERY_ONLY
 static bool accept_image(const uint8_t actual[32],size_t size,void *context){
@@ -180,7 +227,8 @@ bool keyvalet_bootstrap_usb_handle(const uint8_t *body,size_t length,
     xSemaphoreTake(s_lock,portMAX_DELAY);
     if(s_live&&esp_timer_get_time()>=s_deadline)clear();
     bool ok=false;
-    if(body[0]==0&&length==1){
+    if(body[0]==4){ok=recovery_health(body,length,reply);}
+    else if(body[0]==0&&length==1){
         uint8_t key[65],fp[32],old[32];char fingerprint[65],record[65];
         if(keyvalet_security_bootstrap_legacy(key,fp,old)!=ESP_OK){
             keyvalet_lifecycle_t adopted;

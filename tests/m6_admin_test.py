@@ -4,8 +4,9 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+from host_dependencies import sdk, libraries
 ROOT=Path(__file__).resolve().parents[1]
-IDF=Path(os.environ['IDF_PATH'])
+IDF=sdk()
 SOURCES=['admin_protocol','admin_service','admin_store','admin_contract','admin_usb','deauthorization_verify','maintenance','maintenance_manifest',
     'security','lifecycle','settings','settings_format','settings_schema','replay_store',
     'replay_record','replay_window','journal','journal_ring','journal_history',
@@ -22,6 +23,5 @@ with tempfile.TemporaryDirectory(prefix='keyvalet-m6-admin-') as directory:
              '-I'+str(ROOT/'tests/maintenance_stubs'),'-I'+str(ROOT/'tests/readiness_stubs'),'-I'+str(ROOT/'tests/host_stubs'),'-I'+str(ROOT/'main'),
              '-I'+str(IDF/'components/mbedtls/mbedtls/include'),'-I'+str(IDF/'components/json/cJSON'),
              str(ROOT/'tests/m6_admin_integration_test.c'),*[str(ROOT/f'main/{name}.c') for name in SOURCES],
-             str(IDF/'components/json/cJSON/cJSON.c'),'/tmp/keyvalet-m11c-mbedtls/library/libmbedx509.a',
-             '/tmp/keyvalet-m11c-mbedtls/library/libmbedcrypto.a','-lpthread','-o',str(binary)]
+             str(IDF/'components/json/cJSON/cJSON.c'),*libraries('mbedx509','mbedcrypto'),'-lpthread','-o',str(binary)]
         subprocess.run(cmd,check=True);subprocess.run([str(binary)],check=True)

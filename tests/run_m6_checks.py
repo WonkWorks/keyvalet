@@ -7,8 +7,9 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from host_dependencies import sdk, libraries
 ROOT=Path(__file__).resolve().parents[1]
-IDF=Path(os.environ['IDF_PATH'])
+IDF=sdk()
 sys.path[:0]=[str(ROOT/'tools'),str(ROOT/'tests')]
 pure={'audio_sequence':['audio_sequence'],'config_contract':['config_contract'],'control_logic':['control_logic'],
       'journal_format':['journal_format'],'journal_ring':['journal_ring','journal_format','journal_sync_contract'],
@@ -29,7 +30,7 @@ with tempfile.TemporaryDirectory(prefix='keyvalet-m6-regressions-') as directory
               '-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
               '-I'+str(ROOT/'tests/host_stubs'),'-I'+str(ROOT/'main'),
               '-I'+str(IDF/'components/mbedtls/mbedtls/include'),str(ROOT/f'tests/{name}_test.c'),
-              *[str(ROOT/f'main/{s}.c') for s in sources],'/tmp/keyvalet-m11c-mbedtls/library/libmbedcrypto.a','-lpthread','-o',str(tmp/name)]
+              *[str(ROOT/f'main/{s}.c') for s in sources],*libraries('mbedcrypto'),'-lpthread','-o',str(tmp/name)]
         c=subprocess.run(args,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
         if c.returncode==0:c=subprocess.run([str(tmp/name)],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
         results.append({'name':name,'passed':c.returncode==0});print(name,c.stdout,flush=True)
@@ -40,7 +41,8 @@ with tempfile.TemporaryDirectory(prefix='keyvalet-m6-regressions-') as directory
         except Exception as e: print(name,repr(e));results.append({'name':name,'passed':False})
     scripts=['config_http_test','hardware_profile_test','journal_json_test','m5_acceptance_contract_test',
         'm7_purpose_neutral_test','m7_journal_sync_test','stack_allocation_contract_test','tls_transport_test',
-        'usb_wifi_tool_test','ws_client_test','ws_receive_test','tls_identity_test','m6_foundation_test','readiness_test','m6_channels_test','m6_admin_test']
+        'usb_wifi_tool_test','ws_client_test','ws_receive_test','tls_identity_test','m6_foundation_test','readiness_test','m6_channels_test','m6_admin_test',
+        'm6_bootstrap_installer_test','m6_bootstrap_usb_test']
     for name in scripts:
         c=subprocess.run([sys.executable,str(ROOT/f'tests/{name}.py')],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
         results.append({'name':name,'passed':c.returncode==0});print(name,c.stdout,flush=True)

@@ -11,6 +11,7 @@ import struct
 import subprocess
 import tempfile
 import time
+from host_dependencies import build_directory, libraries
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -21,8 +22,9 @@ def run(*args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mbedtls-build", type=Path, default=Path("/tmp/keyvalet-m11c-mbedtls"))
+    parser.add_argument("--mbedtls-build", type=Path, default=build_directory())
     args = parser.parse_args()
+    libraries('mbedx509', 'mbedcrypto', directory=args.mbedtls_build)
     if not os.environ.get("IDF_PATH"):
         parser.error("Set IDF_PATH to the ESP-IDF checkout (source its export.sh).")
     IDF = Path(os.environ["IDF_PATH"])

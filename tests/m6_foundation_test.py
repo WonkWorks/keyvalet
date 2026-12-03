@@ -4,10 +4,11 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+from host_dependencies import sdk, libraries
 ROOT=Path(__file__).resolve().parents[1]
-IDF=Path(os.environ['IDF_PATH'])
+IDF=sdk()
 MBED=IDF/'components/mbedtls/mbedtls/include'
-LIB=Path('/tmp/keyvalet-m11c-mbedtls/library/libmbedcrypto.a')
+LIB=Path(libraries('mbedcrypto')[0])
 with tempfile.TemporaryDirectory(prefix='keyvalet-m6-host-') as directory:
     tmp=Path(directory)
     for name,sources,extra in [

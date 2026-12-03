@@ -7,9 +7,10 @@ from pathlib import Path
 import shutil
 from package_firmware import checked_image, PARTITION_SHA256, PARTITIONS, require
 from maintenance_manifest import capability,manifest as ota_manifest
+from bootstrap_provenance import capture,canonical,validate
 
 def bootstrap_capability(recovery):
-    return b'KVM6USB1' + bytes([2 if recovery else 1,1,1,1,1,1]) + bytes(18)
+    return b'KVM6USB1' + bytes([2 if recovery else 1,1,1,1,1,1,1]) + bytes(17)
 
 def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -45,11 +46,14 @@ def inspect(build, variant):
 def package(normal, recovery, output, release_id=None):
     require(not output.exists(), 'Output must be new; never overwrite historical artifacts')
     normal_app, boot = inspect(normal, 'normal'); recovery_app, recovery_boot = inspect(recovery, 'recovery')
+    provenance={'schema':'keyvalet-bootstrap-provenance-v1',
+                'normal':capture(normal,'normal'),'recovery':capture(recovery,'recovery')}
     require(sha(boot) == sha(recovery_boot), 'Normal/recovery bootloaders differ')
     files = {'keyvalet-m6-normal.bin':normal_app,'keyvalet-m6-recovery.bin':recovery_app,
              'bootloader-m6-rollback.bin':boot,'partition-table.bin':normal/'partition_table/partition-table.bin'}
     release_id=release_id or ('keyvalet-m6-offline-'+sha(normal_app)[:16])
-    ota={'normal.ota.manifest':ota_manifest(normal_app.read_bytes(),False,release_id,PARTITION_SHA256),
+    ota={'source-provenance.json':canonical(provenance),
+         'normal.ota.manifest':ota_manifest(normal_app.read_bytes(),False,release_id,PARTITION_SHA256),
          'recovery.ota.manifest':ota_manifest(recovery_app.read_bytes(),True,release_id,PARTITION_SHA256)}
     manifest = {'schema':'keyvalet-commissioned-bootstrap-v2','firmware':'0.6.0-m6',
         'hardware':'keyvalet-v0.4.2','chip':'esp32c6','esp_idf':'v5.5.5','flash_bytes':8388608,
@@ -93,6 +97,7 @@ def package(normal, recovery, output, release_id=None):
             'independent write readback','no erase-all','no private-data export'],
         'installation_authorized':False}
     manifest['files'].update({name:{'bytes':len(data),'sha256':hashlib.sha256(data).hexdigest()} for name,data in ota.items()})
+    validate(provenance,manifest['files'])
     output.mkdir(parents=True)
     for name,path in files.items(): shutil.copyfile(path,output/name)
     for name,data in ota.items(): (output/name).write_bytes(data)
