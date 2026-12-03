@@ -12,6 +12,7 @@ import tempfile
 import unittest
 import time
 from unittest.mock import patch
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -363,7 +364,8 @@ class BootstrapInstallerTests(unittest.TestCase):
     def test_esptool_adapter_write_contract(self):
         import esptool
         adapter = EsptoolDevice.__new__(EsptoolDevice)
-        adapter.esp = object()
+        adapter.esp = SimpleNamespace(IS_STUB=True,
+            _port=SimpleNamespace(is_open=True,port='offline-fixture'))
         calls = []
         original = esptool.main
         esptool.main = lambda argv, esp: calls.append((argv, esp))
@@ -377,6 +379,9 @@ class BootstrapInstallerTests(unittest.TestCase):
         self.assertIs(esp, adapter.esp)
         self.assertEqual(argv[-2], "0x10000")
         self.assertEqual(argv[argv.index("--flash_mode") + 1], "keep")
+        self.assertIn('--no-stub',argv)
+        self.assertIn('--compress',argv)
+        self.assertEqual(argv[argv.index('--port')+1],'offline-fixture')
         self.assertNotIn("erase_flash", argv)
         self.assertNotIn("0x8000", argv)
 

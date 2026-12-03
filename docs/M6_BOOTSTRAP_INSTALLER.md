@@ -140,6 +140,50 @@ All installer names below follow
 
 Do not substitute ordinary `idf.py flash`, both-slot factory images or erasure.
 
+## Host transport and the first-write collision
+
+The reviewed host transport uses the Python interpreter invoking the installer
+and imports esptool **4.12.0** in that process. It does not launch an esptool
+executable or subprocess. WonkServ's automatic ESP-IDF activation selects its
+Python environment; it is not the cause of the reported stub collision.
+
+`EsptoolDevice` enters ROM and starts (or recognizes) one RAM stub for preflight.
+The write reuses that exact open stub/serial session, with an explicit port,
+`--before no_reset_no_sync`, `--no-stub`, `--compress` and
+`--after no_reset_stub`. Here `--no-stub` only prevents esptool's CLI from
+uploading a **second** stub: the supplied connection remains a stub object,
+not a ROM-only connection. No close, reopen, discovery, reset or device switch
+occurs between verification and writing. Whole-image reconnect/retry and
+same-block retries are disabled during the write; uncertainty stops the attempt.
+The temporary block-retry setting is restored on success or failure. This is a
+single-threaded CLI, not a shared concurrent flashing service.
+
+The earlier host call omitted `--no-stub`. In esptool 4.12.0, passing an external
+connection does not suppress `run_stub()`. The reused stub therefore hit
+`mem_begin()`'s resident-loader overlap guard before `write_flash()` was called.
+The reported "Found 33 serial ports" came from CLI enumeration despite that
+external connection; it does not establish that another port was opened.
+For this exact exception, the failed write dispatch never reached a flash
+erase/write command. Do not generalize that conclusion to other failures or
+use it to skip current-device verification.
+
+This is a host-only correction. Keep the approved firmware/package provenance
+at `03df4fd99c335e4557125380969db3652f44bc50`; do not rebuild or relabel it as
+firmware from the later host checkpoint. Its pinned manifest remains
+`fa3e7554d43b3770b8881a03feb656574a2b84d9942dd55304781aa123e78080`.
+Run later commands from the reviewed corrected host checkpoint, not an exact-HEAD
+guard requiring the older host implementation. Retain the manifest hash,
+original-image hashes, full UID and selected-slot guards.
+
+Before seeking a new write authorization, run one fresh guarded
+`preflight --phase recovery` using Red's exact accepted original images, full UID
+and `--active-slot 0`. Require `PREFLIGHT OK: no writes performed`; this checks
+both original application images and loader, selector, hardware/security/table
+and protected-digest availability. If it fails, stop for review rather than
+retrying the write. No previous write authorization carries over to a retry.
+This preflight resets into ROM and runs a RAM stub but performs no persistent
+writes. Successful write/readback is not first-boot health qualification.
+
 ## Interrupted writes and bounded ROM recovery
 
 Readback mismatch, lost USB, timeout, unexpected boot or persistence uncertainty

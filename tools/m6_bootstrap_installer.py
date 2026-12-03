@@ -366,7 +366,9 @@ class EsptoolDevice:
     transferred. SHA-256 readback is independent of esptool's write verification.
     """
     def __init__(self, port: str):
+        from esptool import __version__
         from esptool.cmds import detect_chip
+        require(__version__ == "4.12.0", "Use the reviewed esptool 4.12.0 transport")
         self.esp = detect_chip(port=port, connect_mode="default_reset")
         try:
             self.chip = self.esp.CHIP_NAME
@@ -396,6 +398,7 @@ class EsptoolDevice:
 
     def write(self, offset: int, path: Path) -> None:
         import esptool
+        from esptool import loader
         require(path.is_file() and not path.is_symlink() and
                 path.parent == path.resolve().parent, "Artifact path changed")
         kind = {"bootloader-m6-rollback.bin": "bootloader",
@@ -403,12 +406,26 @@ class EsptoolDevice:
                 "keyvalet-m6-normal.bin": "normal"}.get(path.name)
         require(kind is not None, "ROM write requires an allowlisted artifact")
         write_range(offset, path.stat().st_size, kind)
+        require(self.esp.IS_STUB and self.esp._port.is_open,
+                "Validated stub session is unavailable; stop without reconnecting")
         # esptool handles flash erase/write and image revision checks. All
         # boundaries were independently checked before entering this call.
-        esptool.main(["--chip", "esp32c6", "--before", "no_reset_no_sync",
-                      "--after", "no_reset_stub", "write_flash",
-                      "--flash_mode", "keep", "--flash_freq", "keep",
-                      "--flash_size", "keep", hex(offset), str(path)], esp=self.esp)
+        # In esptool 4.12, supplying esp does NOT suppress run_stub(). --no-stub
+        # skips that second upload; esp remains the already validated stub.
+        # Explicit --compress preserves the normal stub write behavior.
+        # Disable both whole-image reconnect/retry and same-block retries: any
+        # uncertain transmission must return to the operator, not another board.
+        self.esp.WRITE_FLASH_ATTEMPTS = 1
+        block_attempts = loader.WRITE_BLOCK_ATTEMPTS
+        try:
+            loader.WRITE_BLOCK_ATTEMPTS = 1
+            esptool.main(["--chip", "esp32c6", "--port", self.esp._port.port,
+                          "--before", "no_reset_no_sync", "--no-stub",
+                          "--after", "no_reset_stub", "write_flash", "--compress",
+                          "--flash_mode", "keep", "--flash_freq", "keep",
+                          "--flash_size", "keep", hex(offset), str(path)], esp=self.esp)
+        finally:
+            loader.WRITE_BLOCK_ATTEMPTS = block_attempts
 
     def close(self) -> None:
         if getattr(self, "esp", None) is not None and self.esp._port is not None:
