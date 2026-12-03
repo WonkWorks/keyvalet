@@ -3,26 +3,31 @@
 The subsequent guarded ROM installer and signed physical USB bridge are documented
 in [M6_BOOTSTRAP_INSTALLER.md](M6_BOOTSTRAP_INSTALLER.md). Historical "not
 implemented" statements below describe the original foundation checkpoint,
-not the later installer checkpoint. Hardware installation remains unqualified.
+not the later installer checkpoint. Current implemented, Red-qualified and
+pending results are separated in [STATUS](STATUS.md#m6-development-milestone-acceptance--december-2-2026).
 
 The subsequent [ADMIN-V1 pass](M6_ADMIN_LIFECYCLE.md) implements firmware-side
 policy and authority lifecycle administration on these same storage foundations.
 It does not authorize physical migration or remove the hard actuation inhibit.
 
-M6 is a local, uncommitted foundation built from baseline
-`a2d3bf8e6f4690a95c7207b14c262643196f1838` using ESP-IDF v5.5.5.
-It is not a published release, an installer, or hardware acceptance.
+M6 originated from baseline `a2d3bf8e6f4690a95c7207b14c262643196f1838`
+using ESP-IDF v5.5.5 and is now checkpointed as a development foundation.
+The accepted firmware and later host correction are identified in STATUS;
+documentation acceptance does not produce a new binary or production release.
 Both variants deliberately inhibit operational authorization and lock outputs.
 `version.txt` and the historical factory packaging rules remain unchanged.
-v0.6.0 is the first intended complete operational release; these M6 artifacts are
-only its inhibited foundation. M5 is experimental input, not a supported product
-line or operational rollback image. No continuing M5 protocol compatibility is
+These `0.6.0-m6-normal` / `0.6.0-m6-recovery` artifacts remain an inhibited
+development foundation, not a completed operational release. M5 is compatibility
+input, not a supported product line or operational rollback image. No continuing M5 protocol compatibility is
 promised. The non-foundation baseline remains available for historical regression
 tests, but its trust/enrollment writer is not used by either M6 artifact.
 
 ## Isolated builds
 
-After sourcing the existing ESP-IDF v5.5.5 environment:
+After activating the existing ESP-IDF v5.5.5 environment, these isolated variant
+build commands are development examples. For an installation qualification
+package use the clean-worktree reproduction procedure in the installer runbook;
+do not replace the accepted artifacts with a new build.
 
 ```sh
 idf.py -B build-m6-normal -DSDKCONFIG=/tmp/keyvalet-m6-normal.sdkconfig '-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.m6.defaults' -DPROJECT_VER=0.6.0-m6-normal build
@@ -80,7 +85,8 @@ never a fresh device. The authoritative v0.6.0 value is a bounded 512-byte aggre
 CRC detects accidental corruption, not malicious writes. Authority authorization
 must be supplied by the future authenticated transition integration. Epochs and
 installation identity must come from that integration, never inferred locally.
-Rotation and deauthorization are represented, not implemented as protocols.
+The subsequent ADMIN-V1 protocol implements rotation and deauthorization over
+these storage fields; this does not establish their physical acceptance.
 
 Migration preserves the exact legacy public key, starts disabled with authority
 and policy revision 1, and forbids a staged successor. It requires healthy
@@ -114,9 +120,10 @@ aggregate, commit and exact readback. It shares the lifecycle writer with adopti
 it never writes M5 format and refuses tombstones, import input and corrupt stores.
 It is not exposed by USB/LAN and does not invent a replacement enrollment ceremony.
 
-The migration function has no external caller. The future authorizer must also
-establish prior recovery health acceptance and verified bootstrap-loader identity;
-the image-pair check alone does not prove either event occurred.
+The subsequent signed physical bootstrap USB bridge calls the migration boundary.
+The installer establishes recovery health and loader identity before normal
+staging; adoption independently checks the installed pair and loader. The
+image-pair check alone does not prove previous physical qualification occurred.
 
 ## Trial confirmation and recovery
 
@@ -136,7 +143,7 @@ reservation and final commitment in the ordinary controller path. Schema-4 input
 is retained; `keyvalet_settings_operational_allowed()` is the later channel-policy
 extension point, not permission to enable unconfigured channels.
 
-The future bootstrap sequence is: separately bench-qualify ROM recovery; install
+The bootstrap sequence is: separately bench-qualify ROM recovery; install
 and locally validate recovery under the old loader; replace and independently
 read back the exact rollback loader; transfer a hash-authorized normal image to
 the inactive slot; select it with ESP-IDF; confirm full local health; separately
@@ -144,8 +151,8 @@ authorize trust migration. Selection verifies actual image length, metadata and
 full image SHA-256, requires a VALID recovery and non-null authorizer, and calls
 `esp_ota_set_boot_partition`. There is no custom otadata selector.
 
-The transfer, bootloader writer/readback verifier and authenticated authorization
-protocol are not implemented. No API in this pass installs a bootloader or image.
+The subsequent guarded installer implements ROM transfer and bootloader
+write/readback; the signed USB bridge implements selection/adoption authorization.
 First bootloader replacement is not power-loss-safe and cannot be protected by
 application rollback. Stable bench power, verified physical ROM download access,
 known exact original artifacts and an independently verified no-erase recovery
@@ -172,15 +179,19 @@ adds authenticated RAM-only browser leases and READY-aggregated LED behavior
 without weakening these actuation gates. ADMIN-V1 subsequently adds an explicit
 signed policy transition; no actual device has been enabled.
 
-Hardware boot/rollback, interrupted writes, GPIO inactivity and physical ROM
-recovery remain unqualified. Initial bootstrap qualification remains required
-before real migration. The subsequent
+Red's guarded installation, ROM access, recovery/normal boots and signed physical
+trial selection are accepted operator-reported results. Automatic rollback of an
+unconfirmed trial, physical interrupted-write repair and electrical GPIO safety
+remain unqualified. No deterministic physical rollback-test mechanism exists at
+the accepted checkpoint; do not infer rollback from a healthy normal reset.
+The subsequent
 [channel/journal pass](M6_CHANNELS_JOURNAL.md) adds schema-5 policy and loss/epoch
 foundations. ADMIN-V1 now connects the operation-specific administrative and
 lifecycle boundaries. Firmware-side recovery-first OTA and LAN TLS renewal are
 implemented in [M6_OTA_TLS_MAINTENANCE.md](M6_OTA_TLS_MAINTENANCE.md).
 Physical authority-loss recovery and operational/TowneCore integration remain
-deferred. No cloud, device or TowneCore change is part of M6.
+deferred. Firmware mechanisms do not complete TowneCore integration or authorize
+cloud operations. Lifecycle adoption remains physically unqualified.
 
 ## Commissioned identity preservation
 

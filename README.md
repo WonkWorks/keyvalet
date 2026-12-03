@@ -9,19 +9,28 @@ TowneCore installation and establishes its own device trust. Neither firmware
 downloads nor device ownership require access to a developer's cloud project
 or a publisher-operated provisioning service.
 
-## Versions and current release candidate
+## Versions and development status
 
 - **Hardware:** PCB v0.4.2, silkscreened on the board; not a firmware version.
-- **Firmware:** `version.txt` and the accepted binary report `0.5.0-m5`, the
-  retained development software version. Do not infer v0.4.2 software from the PCB.
+- **M6 development milestone:** inhibited `0.6.0-m6-normal` and
+  `0.6.0-m6-recovery` builds establish the guarded installation, recovery and
+  management foundation. Red passed installation/readback, recovery boots and
+  signed normal trial/healthy boot. Automatic rollback, hardware network OTA,
+  lifecycle adoption and TowneCore-managed M6 workflows remain unqualified.
+  See the [current acceptance record](docs/STATUS.md#m6-development-milestone-acceptance--december-2-2026).
+- **Historical factory firmware:** `version.txt` and the preserved M11C binary
+  report `0.5.0-m5`. M6 builds explicitly override that default; do not infer a
+  software version from the PCB number.
 - **Distribution:** `keyvalet-m11c-p0-closeout-be41564249ab`, preserved at P0 commit
-  `c5df4bcc5a49599e25da67f4aad990de40666c1e`, is the current factory candidate.
+  `c5df4bcc5a49599e25da67f4aad990de40666c1e`, remains the historical factory candidate.
   M11C/P0 are engineering milestones, not new semantic firmware versions.
 
 Official firmware distribution uses **public, versioned GitHub Releases** in the
-intended `WonkWorks/keyvalet` repository. Neither that repository nor the release
-has been published yet. [Publication blockers and source delivery](docs/PUBLICATION.md)
-remain open; no live release URL or floating `latest` is configured.
+configured `WonkWorks/keyvalet` repository. Source pushes and binary Release
+publication require separate authorization. The current M6 checkpoint is a
+development source milestone, not a production-qualified binary Release.
+[Publication boundaries and source delivery](docs/PUBLICATION.md) remain;
+no new firmware download URL or floating `latest` is configured by this pass.
 
 TowneCore P1's Staff Settings/KeyValet browser USB foundation is implemented,
 development-deployed and visually inspected. Initial provisioning targets Chrome
@@ -31,6 +40,9 @@ GitHub retrieval after publication. Factory flashing stays disabled until the
 approved release URL is configured and validated. Installation, subsequent
 Improv Wi-Fi setup, TLS commissioning and operational enrollment are separate
 steps; P1 does not complete certificate operations or future OTA.
+
+The historical operational capabilities below do not remove M6's unconditional
+actuation inhibit or qualify an operational M6 deployment.
 
 The firmware supports up to two signed, target-specific lock channels and up to four
 independently monitored sensors, a shared solenoid arbiter, autonomous audible

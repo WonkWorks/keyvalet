@@ -6,6 +6,14 @@ package is not hardware qualification. `installation_authorized` stays `false`;
 later installation requires independent approval of the exact manifest hash and
 device inventory. No hardware operation is authorized by this document alone.
 
+Red's guarded installation/readback, recovery boots and signed normal trial boot
+have passed operator physical acceptance. Normal is `NORMAL_ADOPT VALID`, with
+legacy trust retained and no lifecycle adoption. This does not establish
+automatic rollback, hardware network OTA or production readiness. See the
+[current milestone acceptance](STATUS.md#m6-development-milestone-acceptance--december-2-2026).
+Published documentation omits device UIDs and trust-record identities; operators
+must retain those accepted values privately for their own device.
+
 ## Reproduce and review a package
 
 Use a clean reviewed checkpoint and ESP-IDF v5.5.5 with initialized submodules
@@ -131,12 +139,29 @@ All installer names below follow
    controlled trial interruption and return to recovery before adoption; a
    successful normal boot alone does not demonstrate rollback. Selecting a new
    trial requires a fresh signed physical ceremony.
+   **Qualification limitation:** this checkpoint has no deterministic physical
+   rollback-test procedure. Normal confirms healthy startup automatically, and
+   the pre-adoption selector only runs in recovery; it cannot return a running
+   normal device to recovery. Do not improvise quick resets, corrupt images or
+   edit OTA metadata to fill this gap. Physical rollback remains pending; it is
+   not a passed milestone or an executable instruction in this runbook.
 7. In validated normal, separately `begin --action adopt` with accepted
    installation hash, new signature and physical release. Require
    `APPLIED_REBOOT_REQUIRED`, reboot, then read-only `status` with expected
    installation hash. Require `M6_LIFECYCLE_PRESENT ... DISABLED_DURABLE`, exact
    UID/authority and preserved TLS/Wi-Fi behavior. Legacy bootstrap is rejected
    after migration, rotation or deauthorization. No lock operation is enabled.
+   The installation hash must be independently assigned/approved by the owning
+   integration; neither a UID nor a package hash is a substitute. Durable
+   post-adoption status requires the separately authorized reboot. Red has not
+   completed this step.
+
+Bootstrap status RPC action `0` returns the legacy UID/fingerprint/record hash,
+`RECOVERY_SELECT` or `NORMAL_ADOPT`, and `VALID` only when startup health and OTA
+state pass. The host must check all six fields, not only the CLI exit status.
+Normal status does not return a fresh running-image hash or partition offset;
+prior readback and signed exact-image selection provide that installation
+evidence. Recovery-only health action `4` must not be used as a normal-health RPC.
 
 Do not substitute ordinary `idf.py flash`, both-slot factory images or erasure.
 
@@ -230,17 +255,17 @@ the board for separate recovery review. Software cannot guarantee recovery from
 every interrupted loader replacement. Uncertain adoption is reconciled after
 reboot using read-only status; never restore M5 trust over lifecycle state.
 
-## Physical qualification batches (planning only)
+## Remaining physical qualification (not authorized here)
 
-Green is first for later USB-only UID/ROM inspection. Its UID is unknown and its
-inline fuse is absent: no 12V or solenoid operation is authorized. A blank board
+Green remains reserved for fresh commissioning acceptance. A blank board
 does not satisfy this commissioned-M5 installer. Fresh initial installation needs
 a separately reviewed procedure; never override these gates to install Green.
-No reed/solenoid wiring is needed for initial USB identity inspection.
+Verify the fuse and electrical configuration before any later 12 V/solenoid test;
+neither is needed for initial USB identity inspection.
 
-Red is historical pre-M5: inspect actual firmware/storage/authority before
-assuming M5 import applies. Blue is commissioned Prototype 2 and upgrades last,
-preserving its exact TLS and association identity. Keep peripheral wiring in
-place between software stages. Batch USB inspections first; use the qualified
-physical confirmation input only for separately authorized signed stages.
-No board connection or physical operation is part of offline qualification.
+Red's installed baseline was verified as M11C WSS Repair (`0.5.0-m5`) under the
+M10 loader before the accepted M6 installation. It now runs healthy M6 normal;
+do not repeat the original-image preflight against this changed state. Blue is
+commissioned Prototype 2; its eventual in-place upgrade must preserve its exact
+TLS and association identity. Keep peripheral wiring in place between stages.
+No board connection or physical operation is authorized by this document.

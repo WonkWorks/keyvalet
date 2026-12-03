@@ -1,8 +1,45 @@
-# Public source and firmware publication preparation — GH3
+# Source and firmware publication preparation
 
 Copyright © 2026 Evan W. Cash (WonkWorks). KeyValet-owned documentation is
 GPL-3.0-or-later; see [LICENSE](../LICENSE). This is an engineering compliance
-record, not legal advice. **GH3 preparation: READY WITH CONDITIONS; public distribution is not yet approved.**
+record, not legal advice.
+
+## Current M6 development-source publication boundary — December 2, 2026
+
+M6 is prepared as an **inhibited development source milestone**, not a
+production-qualified firmware Release. [STATUS](STATUS.md#m6-development-milestone-acceptance--december-2-2026)
+separates implemented mechanisms, operator-reported Red acceptance and pending
+rollback/network OTA/lifecycle/integration qualification. Those open physical
+qualifications are not claims of passed production acceptance.
+
+The configured source target is `https://github.com/WonkWorks/keyvalet.git`,
+remote `origin`, branch `main` to `refs/heads/main`. The final local checkpoint
+requires separate review and push authorization. Do not push tags, private refs,
+all branches or local worktrees; do not repeat the historical public-root
+transition procedure below. Live remote freshness is not established by local
+tracking refs; a later ordinary non-force push must stop on rejection.
+Review the complete outgoing history and author/committer metadata as well as
+the final tree before authorizing that push.
+
+Firmware provenance remains `03df4fd99c335e4557125380969db3652f44bc50` and the
+host correction remains `57da47d08f8475a7030912f9129ff14ede18c2e6`.
+The local qualification package, independent build directories and comparison
+record remain ignored, unchanged and **not publication inputs**. No binary
+Release, firmware tag, new download URL or installation approval is prepared by
+this source checkpoint. Publishing binaries remains subject to the separate
+source/notices and installation-delivery review below.
+
+Never stage private keys, device certificates/CSRs, credential-bearing
+configuration, raw device captures, trust records or local qualification outputs.
+Keep device identity/authority acceptance records private; the public milestone
+record uses board labels and public firmware hashes only. Historical tracked
+M11C release/source assets remain unchanged; they are not new M6 assets.
+
+## Historical GH3 preparation record
+
+The following records the earlier publication preparation and its conditions.
+It does not mean the public-root transition should be repeated or grant current
+push, binary distribution or Release authorization.
 
 ## Identity and preserved evidence
 

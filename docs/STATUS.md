@@ -1,6 +1,99 @@
 # Project Status
 
-## Current distribution and publication preparation — GH2
+## M6 development milestone acceptance — December 2, 2026
+
+M6 is ready for a reviewed **development source milestone**, not production
+deployment or an operational firmware release. The normal and recovery variants
+retain the hard actuation inhibit. No lifecycle adoption or device enablement is
+claimed. Historical M11C/GH2 records below remain evidence, not current M6 status.
+
+### Implemented and software-tested
+
+The foundation includes the guarded ROM installer and bounded repair paths,
+unchanged partition geometry and protected-storage checks, independent code
+readback, rollback-enabled bootloader, separate normal/recovery images, clean
+package provenance and independent reproduction, signed physically confirmed
+bootstrap selection, durable lifecycle boundaries, READINESS/ADMIN, and firmware
+recovery-first OTA/TLS maintenance mechanisms. Recovery is permanently
+non-actuating; M6 normal remains inhibited as well. Host regression tests use
+modeled platform boundaries, not physical qualification of every mechanism.
+
+Accepted firmware provenance is
+`03df4fd99c335e4557125380969db3652f44bc50`; the host-only transport correction is
+`57da47d08f8475a7030912f9129ff14ede18c2e6`. This documentation checkpoint does
+not rebuild, replace or relabel the accepted firmware. The retained local
+qualification package is `build-m6-qualification-03df4fd99c33/package-a`;
+it is not a tracked or published release asset. Its public artifact SHA-256s are:
+
+```text
+bootstrap.json
+fa3e7554d43b3770b8881a03feb656574a2b84d9942dd55304781aa123e78080
+bootloader-m6-rollback.bin
+77bdc39fe6f6307c8e5711685c79de77ebe712890214636524d219b229c52a64
+keyvalet-m6-recovery.bin
+1f010cb4267f20dc510e5a7d460e5468f3349717dea1aca751a3efff88d25cb4
+keyvalet-m6-normal.bin
+c121a6f7b221594725a8fcf04c4da312a3400403a687a8a15b0218751d120e16
+```
+
+### Physically qualified on the Red bench board
+
+The following are accepted operator-reported physical results, not hardware
+operations performed during this final review. Device UIDs, trust-record hashes,
+credential material and installation-specific configuration are omitted here.
+
+- Guarded recovery installation in `ota_0`, independent SHA-256 readback,
+  recovery boot and local health/OTA `VALID`.
+- Guarded rollback-loader installation and independent readback, followed by
+  successful recovery boot under that loader.
+- Guarded normal installation in `ota_1` and independent readback, followed by
+  successful recovery boot with the new normal image staged.
+- Existing authority matched to the historical development key; signed normal
+  trial selection passed with the GPIO2 physical confirmation.
+- Normal boot passed startup health and reached `NORMAL_ADOPT VALID`.
+- Existing authority/legacy trust identity and protected storage were preserved
+  through installation. Lifecycle adoption has **not** occurred.
+
+Normal USB status exposes variant, UID, legacy authority/record identity and
+startup-health/OTA `VALID`, not a fresh running-image SHA-256 or slot address.
+Image/slot acceptance also relies on independent installation readback and the
+signed exact-image selection. Recovery has a separate nonce-bound health RPC.
+
+### Outstanding qualification
+
+- Automatic bootloader rollback after an interrupted/unconfirmed normal trial.
+  Rollback is configured and modeled in tests, but no deterministic physical
+  qualification procedure is implemented at the accepted checkpoint. Ordinary
+  resets of normal `VALID` are not rollback tests; no quick-reset race, raw OTA
+  edits or defective-image workaround is approved.
+- End-to-end network OTA firmware installation and network-first recovery/update
+  on hardware.
+- M6 lifecycle adoption and durable post-reboot verification; its independently
+  approved installation identity is also unresolved.
+- TowneCore-managed M6 workflows, fresh Green commissioning and commissioned
+  Blue's preserving upgrade.
+
+These limit production/operational acceptance, not publication of the accurately
+labeled inhibited development source milestone. Existing electrical/output-safety
+and broader historical acceptance limitations are not closed by these results.
+See [installer/runbook](M6_BOOTSTRAP_INSTALLER.md) and
+[publication boundaries](PUBLICATION.md). No new firmware feature or physical
+operation is authorized by this acceptance record.
+
+### Final offline validation
+
+The existing regression runner passed **41/41** suites, including 15 installer
+tests, 12 transport tests, and normal/recovery production USB integration
+(38 scenarios, 15,095 checks). Real-image package tests passed deterministic
+packaging and eight rejection cases. Package verification passed; all eight
+files in the two retained independent packages remain byte-identical with all
+16 recorded hashes unchanged. No firmware was rebuilt for this review.
+
+All 41 tracked Python files passed AST syntax checks. Git whitespace checks and
+all eight historical P0 artifact checksum checks passed. These offline results
+do not close any outstanding physical qualification above.
+
+## Historical M11C/GH2 distribution preparation
 
 The current factory candidate is
 `releases/keyvalet-m11c-p0-closeout-be41564249ab/`, preserved at
