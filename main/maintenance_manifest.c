@@ -12,7 +12,7 @@ const volatile uint8_t keyvalet_image_capability[64] __attribute__((used))={
 #else
     1,
 #endif
-    0,2,5,1,2,1,1,13,6,'v','5','.','5','.','5',0x42,1,2,1};
+    0,2,5,1,2,1,1,13,6,'v','5','.','5','.','5',0x42,2,2,1};
 void keyvalet_capability_for_variant(bool recovery,uint8_t out[64]){for(unsigned i=0;i<64;i++)out[i]=keyvalet_image_capability[i];out[8]=recovery?2:1;}
 static bool text(const uint8_t *p,size_t n){
     size_t length=strnlen((const char*)p,n);if(!length||length==n)return false;

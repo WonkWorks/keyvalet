@@ -83,7 +83,7 @@ def package_fixture(root: Path) -> Package:
          "bootloader_rollback": True, "installation_authorized": False,
          "bootstrap_usb_protocol": "KEYVALET-BOOTSTRAP-V1;M5-authority;physical-release;select-adopt-only",
          "migration_automatic": False, "operational_enabled": False,
-         "maintenance_release_id": release,
+         "maintenance_release_id": release, "maintenance_state_format": 2,
          "offsets": {"bootloader": 0, "partition_table": 0x8000,
                      "application_slots": list(APP_OFFSETS)},
          "partitions": [dict(name=n, type=t, subtype=s, offset=o, bytes=b)
@@ -164,6 +164,7 @@ class BootstrapInstallerTests(unittest.TestCase):
                          lambda m: m.update(bootstrap_usb_protocol="generic"),
                          lambda m: m.update(chip="esp32s3"),
                          lambda m: m.update(installation_authorized=True),
+                         lambda m: m.update(maintenance_state_format=1),
                          lambda m: m["partitions"][0].update(offset=0xa000),
                          lambda m: m["files"]["keyvalet-m6-normal.bin"].update(sha256="0"*64)):
             m = json.loads(baseline)

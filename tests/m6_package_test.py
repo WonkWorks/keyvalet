@@ -41,7 +41,7 @@ with tempfile.TemporaryDirectory(prefix='keyvalet-m6-package-') as directory:
     assert a['administration']['authority_rotation'] and a['administration']['state_receipt_v1']
     assert not a['administration']['authority_loss_recovery'] and not a['administration']['post_deauthorization_reboot_receipt_access']
     assert a['administration']['deauthorization_state_v1']
-    assert a['ota_transfer_implemented'] and a['maintenance_state_format']==1
+    assert a['ota_transfer_implemented'] and a['maintenance_state_format']==2
     from maintenance_manifest import manifest as ota_manifest,capability
     for name,binary,recovery_variant in [('normal.ota.manifest','keyvalet-m6-normal.bin',False),('recovery.ota.manifest','keyvalet-m6-recovery.bin',True)]:
         raw=(root/'a'/name).read_bytes();image=(root/'a'/binary).read_bytes()

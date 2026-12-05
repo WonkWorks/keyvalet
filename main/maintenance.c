@@ -1,4 +1,5 @@
 #include "maintenance.h"
+#include "bootstrap.h"
 #include "admin_store.h"
 #include "build_identity.h"
 #include "device_controller.h"
@@ -91,7 +92,12 @@ static bool identity(const uint8_t expected[32]){
     keyvalet_lifecycle_t lc;uint8_t digest[32];
     return keyvalet_security_lifecycle_get(&lc)&&lc.state==KEYVALET_LC_ENROLLED&&!lc.successor_present&&keyvalet_admin_lifecycle_hash(&lc,digest)&&!memcmp(digest,expected,32);
 }
-static void expire(void){int64_t now;if(s_live&&(esp_timer_get_time()>=s_deadline||!keyvalet_time_get_utc(&now)||now>=(int64_t)keyvalet_admin_le((s_live==1?s_fw:s_tls)+72,8)||!identity(s_live_lifecycle))){s_error=ESP_ERR_TIMEOUT;close_transfer();}}
+static void expire(void){
+    if(s_live==1&&(!recovery()||!keyvalet_bootstrap_local_health_confirmed())){
+        s_error=ESP_ERR_INVALID_STATE;close_transfer();return;
+    }
+    int64_t now;if(s_live&&(esp_timer_get_time()>=s_deadline||!keyvalet_time_get_utc(&now)||now>=(int64_t)keyvalet_admin_le((s_live==1?s_fw:s_tls)+72,8)||!identity(s_live_lifecycle))){s_error=ESP_ERR_TIMEOUT;close_transfer();}
+}
 static bool image(const esp_partition_t *p,uint32_t expected_size,const uint8_t expected_hash[32],const uint8_t *manifest,bool is_recovery){
     if(!slot(p))return false;
     esp_image_metadata_t metadata={0};esp_partition_pos_t pos={.offset=p->address,.size=p->size};esp_app_desc_t desc;
@@ -180,6 +186,7 @@ bool keyvalet_maintenance_target_hash(const keyvalet_admin_challenge_t *c,const 
     xSemaphoreGive(s_lock);return ok;
 }
 static bool preflight(const uint8_t r[512],bool enter,bool selecting){
+    if(!keyvalet_bootstrap_local_health_confirmed())return false;
     const esp_partition_t *run=esp_ota_get_running_partition(),*next=target(r);esp_ota_img_states_t state;
     const esp_partition_t *selected=esp_ota_get_boot_partition();
     if(!slot(run)||!slot(next)||run==next||(selected!=run&&(!selecting||selected!=next))||esp_ota_get_state_partition(run,&state)!=ESP_OK||state!=ESP_OTA_IMG_VALID||memcmp(r+88+220,layout_hash,32))return false;
@@ -273,8 +280,11 @@ void keyvalet_maintenance_tls_done(bool ok){if(!s_lock)return;xSemaphoreTake(s_l
 /* Canonical public evidence block. No key blobs, SSID, raw journal or caller
  * supplied bytes. Fixed offsets are documented and independently host-decoded. */
 static bool view(unsigned kind,uint8_t out[1024]){
-    memset(out,0,1024);memcpy(out,"KVMSTAT1",8);out[8]=kind;out[9]=(kind==1?s_fw:s_tls)[0]!=0;out[10]=s_healthy;out[11]=recovery();
+    memset(out,0,1024);memcpy(out,"KVMSTAT2",8);out[8]=kind;out[9]=(kind==1?s_fw:s_tls)[0]!=0;
+    /* Format 2: independent storage-health and current-boot-health bits. */
+    out[10]=(s_healthy?1:0)|(keyvalet_bootstrap_local_health_confirmed()?2:0);out[11]=recovery();
     const esp_partition_t *run=esp_ota_get_running_partition(),*boot=esp_ota_get_boot_partition();esp_ota_img_states_t state;
+    keyvalet_admin_put(out+20,UINT32_MAX,4);
     if(slot(run)){keyvalet_admin_put(out+12,run->address,4);if(esp_ota_get_state_partition(run,&state)==ESP_OK)keyvalet_admin_put(out+20,state,4);}
     if(slot(boot))keyvalet_admin_put(out+16,boot->address,4);
     keyvalet_admin_put(out+24,s_offset,4);keyvalet_admin_put(out+28,s_error,4);char boot_id[33];
@@ -307,7 +317,7 @@ bool keyvalet_maintenance_receipt(keyvalet_admin_action_t a,unsigned outcome,cha
     if(!s_lock)return false;
     xSemaphoreTake(s_lock,portMAX_DELAY);size_t length;
     bool ok=view(a<=KV_ADMIN_FW_ACTIVATE?1:2,s_public_view)&&!mbedtls_base64_encode((uint8_t*)s_public_encoded,sizeof(s_public_encoded),&length,s_public_view,sizeof(s_public_view));
-    if(ok){s_public_encoded[length]=0;int n=snprintf(out,capacity,"{\"maintenance_v1\":\"%s\",\"outcome\":%u}",s_public_encoded,outcome);ok=n>0&&(size_t)n<capacity;}
+    if(ok){s_public_encoded[length]=0;int n=snprintf(out,capacity,"{\"maintenance_v2\":\"%s\",\"outcome\":%u}",s_public_encoded,outcome);ok=n>0&&(size_t)n<capacity;}
     xSemaphoreGive(s_lock);return ok;
 }
 int keyvalet_maintenance_read(const char *type,const cJSON *r,char *out,size_t size){

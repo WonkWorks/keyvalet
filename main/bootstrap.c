@@ -5,9 +5,10 @@
 #include "esp_ota_ops.h"
 #include "esp_image_format.h"
 #include "mbedtls/sha256.h"
+#include <stdatomic.h>
 
-static bool s_local_health_confirmed;
-bool keyvalet_bootstrap_local_health_confirmed(void) { return s_local_health_confirmed; }
+static atomic_bool s_local_health_confirmed;
+bool keyvalet_bootstrap_local_health_confirmed(void) { return atomic_load(&s_local_health_confirmed); }
 
 bool keyvalet_trial_health_valid(const keyvalet_trial_health_t *h) {
     return h && h->security && h->settings && h->journal && h->replay && h->tls

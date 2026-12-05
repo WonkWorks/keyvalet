@@ -7,7 +7,7 @@ import tempfile
 from host_dependencies import sdk, libraries
 ROOT=Path(__file__).resolve().parents[1]
 IDF=sdk()
-SOURCES=['admin_protocol','admin_service','admin_store','admin_contract','admin_usb','deauthorization_verify','maintenance','maintenance_manifest',
+SOURCES=['bootstrap','admin_protocol','admin_service','admin_store','admin_contract','admin_usb','deauthorization_verify','maintenance','maintenance_manifest',
     'security','lifecycle','settings','settings_format','settings_schema','replay_store',
     'replay_record','replay_window','journal','journal_ring','journal_history',
     'journal_format','journal_sync','journal_sync_contract','device_controller','control_logic',
@@ -16,7 +16,7 @@ SOURCES=['admin_protocol','admin_service','admin_store','admin_contract','admin_
 with tempfile.TemporaryDirectory(prefix='keyvalet-m6-admin-') as directory:
     for recovery in (False,True):
         binary=Path(directory)/('recovery' if recovery else 'normal')
-        cmd=['cc','-std=c11','-D_GNU_SOURCE','-DMBEDTLS_ALLOW_PRIVATE_ACCESS','-DCONFIG_KEYVALET_FOUNDATION=1',
+        cmd=['cc','-std=c11','-D_GNU_SOURCE','-DMBEDTLS_ALLOW_PRIVATE_ACCESS','-DCONFIG_KEYVALET_FOUNDATION=1','-DCONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=1',
              *(['-DCONFIG_KEYVALET_RECOVERY_ONLY=1'] if recovery else []),
              *(['-fsanitize=address,undefined','-fno-omit-frame-pointer'] if os.environ.get('KEYVALET_ADMIN_SANITIZE') else []),
              '-Wall','-Wextra','-Werror','-Wno-sign-compare','-ffunction-sections','-fdata-sections','-Wl,--gc-sections',

@@ -17,6 +17,7 @@
 #include "admin_usb.h"
 #include "deauthorization_verify.h"
 #include "maintenance.h"
+#include "bootstrap.h"
 #include "esp_ota_ops.h"
 #include "esp_image_format.h"
 #include "security.h"
@@ -62,6 +63,7 @@ static const esp_partition_t partition={.size=8192};
 static const esp_partition_t applications[2]={{.size=0x280000,.type=0,.subtype=16,.address=0x10000},{.size=0x280000,.type=0,.subtype=17,.address=0x290000}};
 static unsigned ota_slot,ota_offset,ota_total,ota_begin_calls,boot_selections,restarts;
 static bool ota_open,ota_fail_write,ota_fail_end,selection_error_after;
+static esp_ota_img_states_t ota_state=ESP_OTA_IMG_VALID;
 static const keyvalet_hardware_profile_t profile={.name="host-only",.lock_gpio={10,3},.sensor_gpio={6,7,18,19},.status_led_gpio=4,.button_gpio=2,.solenoid_active_high=true,.solenoid_pulse_ms=350,.lock_recovery_ms=2000,.input_debounce_ms=30,.button_pairing_hold_ms=5000,.button_restart_hold_ms=10000};
 #define CHECK(x) do{if(!(x)){fprintf(stderr,"check failed at %s:%d: %s\n",__FILE__,__LINE__,#x);abort();}checks++;}while(0)
 void esp_fill_random(void *out,size_t n){assert(getrandom(out,n,0)==(ssize_t)n);}
@@ -86,7 +88,6 @@ esp_err_t esp_read_mac(uint8_t *mac,int kind){(void)kind;uint8_t m[]={0,0x11,0x2
 uint32_t esp_crc32_le(uint32_t c,const uint8_t *p,uint32_t n){CHECK(!c);return keyvalet_replay_crc32(p,n);}
 bool keyvalet_time_get_utc(int64_t *t){*t=utc;return true;}
 const keyvalet_hardware_profile_t *keyvalet_hardware_profile(void){return &profile;}
-bool keyvalet_bootstrap_pair_validated(void){return true;}
 uint32_t keyvalet_input_monitor_set_channels(uint8_t mask){return mask;}
 esp_err_t keyvalet_network_status_get(keyvalet_network_status_t *s){memset(s,0,sizeof(*s));s->available=true;s->connected=connected;return ESP_OK;}
 esp_err_t keyvalet_network_last_ipv4_octet(uint8_t *x){*x=28;return ESP_OK;}
@@ -105,7 +106,8 @@ const char *keyvalet_build_identity(void){return receipt_build;}const char *keyv
 const esp_partition_t *esp_ota_get_running_partition(void){return &applications[disk->running];}
 const esp_partition_t *esp_ota_get_boot_partition(void){return &applications[disk->boot];}
 const esp_partition_t *esp_ota_get_next_update_partition(const esp_partition_t *p){return &applications[(p?p:&applications[disk->running])==&applications[0]?1:0];}
-esp_err_t esp_ota_get_state_partition(const esp_partition_t *p,esp_ota_img_states_t *state){(void)p;*state=ESP_OTA_IMG_VALID;return ESP_OK;}
+esp_err_t esp_ota_get_state_partition(const esp_partition_t *p,esp_ota_img_states_t *state){(void)p;*state=ota_state;return ESP_OK;}
+esp_err_t esp_ota_mark_app_valid_cancel_rollback(void){ota_state=ESP_OTA_IMG_VALID;return ESP_OK;}
 esp_err_t esp_ota_get_partition_description(const esp_partition_t *p,esp_app_desc_t *d){unsigned i=p==&applications[0]?0:1;memset(d,0,sizeof(*d));strcpy(d->project_name,"keyvalet");strcpy(d->idf_ver,"v5.5.5");strcpy(d->version,disk->apps[i][8]==2?"0.6.0-m6-recovery":"0.6.0-m6-normal");return ESP_OK;}
 esp_err_t esp_image_verify(int mode,const esp_partition_pos_t *p,esp_image_metadata_t *m){(void)mode;unsigned i=p->offset==0x10000?0:1;if(disk->apps[i][0]!=0xe9)return ESP_FAIL;m->image_len=keyvalet_admin_le(disk->apps[i]+4,4);return m->image_len&&m->image_len<=8192?ESP_OK:ESP_FAIL;}
 esp_err_t esp_ota_set_boot_partition(const esp_partition_t *p){CHECK(p!=esp_ota_get_running_partition());disk->boot=p==&applications[0]?0:1;boot_selections++;return selection_error_after?ESP_FAIL:ESP_OK;}
@@ -162,7 +164,15 @@ static cJSON *proof(cJSON *challenge,unsigned key,int fd,const char *bad_field,c
     char *json=cJSON_PrintUnformatted(p);CHECK(json&&strlen(json)<sizeof(last_proof));strcpy(last_proof,json);cJSON *result=send(fd,json);free(json);cJSON_Delete(p);cJSON_Delete(challenge);return result;
 }
 static cJSON *operate(keyvalet_admin_action_t action,const uint8_t *payload,size_t length,unsigned key){micros+=2000000;utc+=2;cJSON *c=begin(action,payload,length,10);CHECK(!strcmp(str(c,"type"),"admin_challenge"));return proof(c,key,10,NULL,NULL);}
-static void initialize(void){CHECK(keyvalet_hardware_io_init(&profile)==ESP_OK);CHECK(keyvalet_settings_init()==ESP_OK);CHECK(keyvalet_security_init()==ESP_OK);CHECK(keyvalet_journal_init()==ESP_OK);CHECK(keyvalet_journal_sync_init()==ESP_OK);CHECK(keyvalet_device_controller_start(&profile)==ESP_OK);CHECK(keyvalet_device_controller_apply_settings()==ESP_OK);CHECK(keyvalet_readiness_service_init()==ESP_OK);keyvalet_readiness_service_network(true);CHECK(keyvalet_readiness_service_connect(10,"https://staff.example.com"));CHECK(keyvalet_readiness_service_connect(11,"https://staff.example.com"));CHECK(keyvalet_admin_service_init()==ESP_OK);keyvalet_admin_service_connected();}
+static void current_health(bool healthy){
+    keyvalet_trial_health_t h={true,true,true,true,true,true,true,healthy,false};
+#ifdef CONFIG_KEYVALET_RECOVERY_ONLY
+    h.recovery=true;
+#endif
+    CHECK((keyvalet_trial_confirm(&h)==ESP_OK)==healthy);
+    CHECK(keyvalet_bootstrap_local_health_confirmed()==healthy);
+}
+static void initialize(void){CHECK(keyvalet_hardware_io_init(&profile)==ESP_OK);CHECK(keyvalet_settings_init()==ESP_OK);CHECK(keyvalet_security_init()==ESP_OK);CHECK(keyvalet_journal_init()==ESP_OK);CHECK(keyvalet_journal_sync_init()==ESP_OK);CHECK(keyvalet_device_controller_start(&profile)==ESP_OK);CHECK(keyvalet_device_controller_apply_settings()==ESP_OK);CHECK(keyvalet_readiness_service_init()==ESP_OK);keyvalet_readiness_service_network(true);CHECK(keyvalet_readiness_service_connect(10,"https://staff.example.com"));CHECK(keyvalet_readiness_service_connect(11,"https://staff.example.com"));CHECK(keyvalet_admin_service_init()==ESP_OK);current_health(true);keyvalet_admin_service_connected();}
 static void fresh(void){memset(disk,0,sizeof(*disk));memset(disk->flash,255,8192);
     for(unsigned i=0;i<2;i++){disk->apps[i][0]=0xe9;keyvalet_admin_put(disk->apps[i]+4,1024,4);disk->apps[i][8]=i+1;uint8_t cap[64];keyvalet_capability_for_variant(i==1,cap);memcpy(disk->apps[i]+128,cap,64);}
 #ifdef CONFIG_KEYVALET_RECOVERY_ONLY
@@ -179,6 +189,29 @@ static void verify_receipt(cJSON *r){
     uint8_t hash[32],public_key[65],wrong_key[65];char actual[65],canonical[256];mbedtls_sha256((const uint8_t*)bytes,n,hash,0);keyvalet_admin_hex(hash,32,actual);CHECK(!strcmp(actual,expected));
     snprintf(canonical,sizeof(canonical),"KEYVALET-STATE-RECEIPT-V1\n%s\n%s\n%s\n%s\n",keyvalet_tls_device_uid(),nonce,id,actual);point(2,public_key);point(1,wrong_key);CHECK(keyvalet_admin_signature(public_key,canonical,sig));CHECK(!keyvalet_admin_signature(wrong_key,canonical,sig));canonical[0]='X';CHECK(!keyvalet_admin_signature(public_key,canonical,sig));
     CHECK(!strstr(bytes,"PRIVATE")&&!strstr(bytes,"password")&&!strstr(bytes,"credential"));cJSON *state=cJSON_Parse(bytes);CHECK(state&&!strcmp(str(state,"device_uid"),keyvalet_tls_device_uid()));
+    CHECK(cJSON_GetObjectItemCaseSensitive(state,"state_format")->valueint==2);
+    CHECK(cJSON_IsBool(cJSON_GetObjectItemCaseSensitive(state,"boot_health"))&&
+        cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(state,"boot_health"))==keyvalet_bootstrap_local_health_confirmed());
+    CHECK(cJSON_GetObjectItemCaseSensitive(state,"ota_state")->valuedouble==(double)ota_state);
+#ifdef CONFIG_KEYVALET_RECOVERY_ONLY
+    CHECK(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(state,"recovery")));
+#else
+    CHECK(cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(state,"recovery")));
+#endif
+    char boot[33],session[33];CHECK(keyvalet_readiness_service_binding(10,boot,session)&&!strcmp(str(state,"boot_id"),boot));
+    /* Rehash altered health under the original TLS signature: must fail. */
+    cJSON *altered=cJSON_Duplicate(state,true);CHECK(altered);
+    cJSON_ReplaceItemInObjectCaseSensitive(altered,"boot_health",cJSON_CreateBool(!keyvalet_bootstrap_local_health_confirmed()));
+    char *changed=cJSON_PrintUnformatted(altered);CHECK(changed);
+    mbedtls_sha256((const uint8_t*)changed,strlen(changed),hash,0);keyvalet_admin_hex(hash,32,actual);
+    snprintf(canonical,sizeof(canonical),"KEYVALET-STATE-RECEIPT-V1\n%s\n%s\n%s\n%s\n",keyvalet_tls_device_uid(),nonce,id,actual);
+    CHECK(!keyvalet_admin_signature(public_key,canonical,sig));
+    free(changed);cJSON_Delete(altered);
+    keyvalet_lifecycle_t lc;CHECK(keyvalet_security_lifecycle_get(&lc));
+    keyvalet_admin_hex(lc.installation,32,actual);CHECK(!strcmp(str(state,"installation_id_sha256"),actual));
+    keyvalet_admin_hex(lc.lifecycle_epoch,16,actual);CHECK(!strcmp(str(state,"lifecycle_epoch"),actual));
+    keyvalet_admin_hex(lc.active_fingerprint,32,actual);CHECK(!strcmp(str(state,"authority_sha256"),actual));
+    CHECK(strtoull(str(state,"authority_epoch"),NULL,10)==lc.authority_epoch&&strtoull(str(state,"policy_revision"),NULL,10)==lc.policy_revision);
     if(!strcmp(str(r,"code"),"VERIFIED")){
         keyvalet_journal_stats_t journal;CHECK(keyvalet_journal_get_stats(&journal)==ESP_OK);
         CHECK(strtoull(str(state,"produced_sequence"),NULL,10)==journal.produced_sequence);
@@ -331,6 +364,7 @@ static void binding_witness(void){
 }
 #include "m6_deauthorization_verify_cases.h"
 #include "m6_maintenance_cases.h"
+#include "m6_boot_health_cases.h"
 static void child(void (*test)(void)){pid_t pid=fork();CHECK(pid>=0);if(!pid){test();fflush(stdout);_exit(0);}int status;CHECK(waitpid(pid,&status,0)==pid);CHECK(WIFEXITED(status)&&!WEXITSTATUS(status));}
 int main(void){disk=mmap(NULL,sizeof(*disk),PROT_READ|PROT_WRITE,MAP_SHARED|MAP_ANONYMOUS,-1,0);CHECK(disk!=MAP_FAILED);for(unsigned i=0;i<3;i++){mbedtls_ecp_keypair_init(&keys[i]);CHECK(!mbedtls_ecp_gen_key(MBEDTLS_ECP_DP_SECP256R1,&keys[i],rng,NULL));}
     mbedtls_pk_context pk;mbedtls_pk_init(&pk);CHECK(!mbedtls_pk_setup(&pk,mbedtls_pk_info_from_type(MBEDTLS_PK_ECKEY)));CHECK(!mbedtls_ecp_group_copy(&mbedtls_pk_ec(pk)->MBEDTLS_PRIVATE(grp),&keys[2].MBEDTLS_PRIVATE(grp)));CHECK(!mbedtls_ecp_copy(&mbedtls_pk_ec(pk)->MBEDTLS_PRIVATE(Q),&keys[2].MBEDTLS_PRIVATE(Q)));CHECK(!mbedtls_mpi_copy(&mbedtls_pk_ec(pk)->MBEDTLS_PRIVATE(d),&keys[2].MBEDTLS_PRIVATE(d)));int n=mbedtls_pk_write_key_der(&pk,tls_der,sizeof(tls_der));CHECK(n>0);tls_length=n;memmove(tls_der,tls_der+sizeof(tls_der)-n,(size_t)n);mbedtls_pk_free(&pk);
@@ -342,6 +376,8 @@ int main(void){disk=mmap(NULL,sizeof(*disk),PROT_READ|PROT_WRITE,MAP_SHARED|MAP_
     for(maintenance_failure=0;maintenance_failure<10;maintenance_failure++){fresh();child(maintenance_transfer_failure);}
     for(maintenance_failure=1;maintenance_failure<=2;maintenance_failure++){fresh();child(maintenance_storage_failure);child(maintenance_storage_reboot);}
     fresh();child(maintenance_selection_uncertain);
+    for(boot_health_case=0;boot_health_case<4;boot_health_case++){fresh();child(maintenance_boot_health);}
+    for(boot_health_case=0;boot_health_case<3;boot_health_case++){fresh();child(maintenance_health_loss);}
     fresh();child(maintenance_completed_stage);child(maintenance_completed_stage_reboot);
     fresh();child(maintenance_partial_stage);child(maintenance_partial_stage_reboot);
     for(fault_action=0;fault_action<5;fault_action++)for(unsigned mode=1;mode<=2;mode++){

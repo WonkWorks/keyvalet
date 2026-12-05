@@ -8,7 +8,7 @@ def capability(recovery):
     data[:8]=b'KVM6CAP1'
     data[8:18]=bytes([2 if recovery else 1,0,2,5,1,2,1,1,13,6])
     data[18:24]=b'v5.5.5'
-    data[24:28]=bytes([0x42,1,2,1])
+    data[24:28]=bytes([0x42,2,2,1])
     return bytes(data)
 
 def manifest(image,recovery,release_id,partition_sha256):

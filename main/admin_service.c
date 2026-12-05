@@ -3,6 +3,7 @@
 #include "admin_store.h"
 #include "admin_contract.h"
 #include "maintenance.h"
+#include "bootstrap.h"
 #include "device_controller.h"
 #include "hardware_io.h"
 #include "hardware_profile.h"
@@ -14,6 +15,7 @@
 #include "tls_identity.h"
 #include "time_sync.h"
 #include "esp_app_desc.h"
+#include "esp_ota_ops.h"
 #include "esp_random.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -47,6 +49,14 @@ static bool target_hash(const keyvalet_admin_challenge_t *c,const char *id,uint8
     uint8_t raw[24];memcpy(raw,c->payload+40,16);keyvalet_admin_put(raw+16,keyvalet_admin_le(c->payload+64,8),8);return !mbedtls_sha256(raw,24,hash,0);
 }
 static bool snapshot(const char *boot,const char *id,unsigned outcome,char out[KEYVALET_ADMIN_STATE_MAX+1],uint8_t receipt_spki[32]){
+    esp_ota_img_states_t ota;uint32_t ota_state=UINT32_MAX;
+    if(esp_ota_get_state_partition(esp_ota_get_running_partition(),&ota)==ESP_OK)ota_state=(uint32_t)ota;
+    const bool recovery=
+#ifdef CONFIG_KEYVALET_RECOVERY_ONLY
+        true;
+#else
+        false;
+#endif
     keyvalet_lifecycle_t lc={0};keyvalet_settings_t settings={0};keyvalet_journal_stats_t journal={0};keyvalet_tls_public_status_t tls={0};
     bool trust=keyvalet_security_lifecycle_get(&lc),config=keyvalet_settings_healthy()&&keyvalet_settings_get(&settings)==ESP_OK;
     bool history=keyvalet_journal_get_stats(&journal)==ESP_OK&&journal.history_healthy;
@@ -64,7 +74,8 @@ static bool snapshot(const char *boot,const char *id,unsigned outcome,char out[K
     int n=snprintf(out,KEYVALET_ADMIN_STATE_MAX+1,"{\"protocol_version\":1,\"device_uid\":\"%s\",\"installation_id_sha256\":\"%s\",\"lifecycle_epoch\":\"%s\",\"authority_sha256\":\"%s\",\"authority_epoch\":\"%" PRIu64 "\",\"policy_revision\":\"%" PRIu64 "\",\"lifecycle_state\":%u,\"enabled\":%s,\"successor_staged\":%s,\"trust_healthy\":%s,\"configuration_healthy\":%s,\"configuration_schema\":%u,\"configuration_revision\":\"%" PRIu64 "\",\"channels_approved\":%s,\"locks\":\"%s\",\"reeds\":\"%s\",\"sensor_required\":\"%s\",\"monitoring\":\"%s\",\"door_timeout_s\":%u,\"journal_epoch\":\"%s\",\"ack_cursor\":\"%" PRIu64 "\",\"history_healthy\":%s,\"journal_health\":%u,\"replay_healthy\":%s,\"admin_storage_healthy\":%s,\"last_operation_id\":\"%s\",\"last_outcome\":\"%s\",\"operation_id\":\"%s\",\"outcome\":\"%s\",\"firmware\":\"%s\",\"boot_id\":\"%s\",\"tls_spki_sha256\":\"%s\",\"actuation_inhibited\":true}",
         keyvalet_tls_device_uid(),installation,epoch,authority,lc.authority_epoch,lc.policy_revision,(unsigned)lc.state,lc.enabled?"true":"false",lc.successor_present?"true":"false",trust?"true":"false",config?"true":"false",(unsigned)settings.schema_version,(uint64_t)settings.revision,settings.channels_approved?"true":"false",locks,reeds,dependencies,monitoring,(unsigned)settings.default_door_open_timeout_s,journal_epoch,journal.history.ack,history?"true":"false",(unsigned)journal.health,keyvalet_security_is_available()?"true":"false",keyvalet_admin_store_healthy()?"true":"false",last_id,outcome_name(last->outcome),id,outcome_name(outcome),esp_app_get_description()->version,boot,spki);
     if(n<=0||n>=KEYVALET_ADMIN_STATE_MAX)return false;
-    int extra=snprintf(out+n-1,KEYVALET_ADMIN_STATE_MAX+2-n,",\"produced_sequence\":\"%" PRIu64 "\",\"journal_binding_sha256\":%s}",produced,binding);
+    int extra=snprintf(out+n-1,KEYVALET_ADMIN_STATE_MAX+2-n,",\"produced_sequence\":\"%" PRIu64 "\",\"journal_binding_sha256\":%s,\"state_format\":2,\"boot_health\":%s,\"recovery\":%s,\"ota_state\":%u}",
+        produced,binding,keyvalet_bootstrap_local_health_confirmed()?"true":"false",recovery?"true":"false",(unsigned)ota_state);
     return extra>0&&(size_t)(n-1+extra)<=KEYVALET_ADMIN_STATE_MAX;
 }
 static bool sign_result(keyvalet_admin_log_t *r,const char *boot){

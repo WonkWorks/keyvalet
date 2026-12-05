@@ -34,7 +34,13 @@ int main(void){
     assert(keyvalet_trial_confirm(&h)!=ESP_OK&&confirmed==1);
 #endif
     state=ESP_OTA_IMG_INVALID;assert(keyvalet_trial_confirm(&h)!=ESP_OK);
-    state=ESP_OTA_IMG_VALID;assert(keyvalet_bootstrap_pair_validated());image_ok=false;assert(!keyvalet_bootstrap_pair_validated());image_ok=true;
+    state=ESP_OTA_IMG_VALID;
+    for(unsigned i=0;i<8;i++){
+        *checks[i]=false;assert(keyvalet_trial_confirm(&h)!=ESP_OK);
+        assert(state==ESP_OTA_IMG_VALID&&!keyvalet_bootstrap_local_health_confirmed());*checks[i]=true;
+    }
+    assert(keyvalet_trial_confirm(&h)==ESP_OK&&keyvalet_bootstrap_local_health_confirmed());
+    assert(keyvalet_bootstrap_pair_validated());image_ok=false;assert(!keyvalet_bootstrap_pair_validated());image_ok=true;
     running=&b;uint8_t bytes[16],hash[32];memset(bytes,7,16);assert(!mbedtls_sha256(bytes,16,hash,0));
     assert(keyvalet_bootstrap_select_trial(&a,16,hash,NULL,NULL)!=ESP_OK&&selected==0);
     assert(keyvalet_bootstrap_select_trial(&a,15,hash,allow,&h)!=ESP_OK&&selected==0);

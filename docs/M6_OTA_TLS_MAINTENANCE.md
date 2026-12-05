@@ -9,6 +9,12 @@ worker. The existing web worker handles bounded expiry, restart and TLS handoff.
 
 ## Recovery-first firmware workflow
 
+This corrected M6 development baseline supersedes the earlier M6 protocol.
+Only maintenance state format **2** is authoritative. There is no old-M6 parser,
+negotiation, fallback or OTA migration path. Both normal and recovery images must
+be rebuilt and separately approved for guarded installation before qualification.
+Updating this document does not authorize installation or device contact.
+
 The eventual OPS_MANAGER experience is **one Update Firmware action**. TowneCore
 must orchestrate the following progress states and independently sign each
 internal ADMIN-V1 transition under that human authorization, not ask the human
@@ -147,7 +153,7 @@ all floating aliases; package generation rejects `latest` case-insensitively.
 Each approved image contains exactly one 64-byte `KVM6CAP1` declaration: variant@8,
 actuation=0@9, trust=2@10, settings=5@11, journal=1@12, journal history=2@13,
 replay record=1@14, TLS=1@15, chip=13@16, security profile=6@17,
-ASCII `v5.5.5`@18, hardware=0x42@24, maintenance=1@25, replay marker=2@26,
+ASCII `v5.5.5`@18, hardware=0x42@24, maintenance=2@25, replay marker=2@26,
 Wi-Fi=1@27, then zeros. This is a whole-approved-image-bound declaration, not
 independent attestation, Secure Boot or proof against malicious signed firmware.
 The signed installed fallback **file** hash is separate from the release's
@@ -196,8 +202,9 @@ backend_nonce/operation_id and the existing TLS-key state-receipt signature.
 Verify the accepted SPKI and existing `KEYVALET-STATE-RECEIPT-V1` domain bindings.
 No private key, SSID, raw journal or credential blob appears in this evidence.
 
-The fixed 1024-byte public block contains `KVMSTAT1`@0; kind@8; record-present@9;
-maintenance-healthy@10; recovery@11; running address u32@12; selected address
+The fixed 1024-byte public block contains `KVMSTAT2`@0; kind@8; record-present@9;
+health flags@10 (bit 0 maintenance/storage healthy, bit 1 aggregate current-boot
+health confirmed; bits 2–7 zero); recovery@11; running address u32@12; selected address
 u32@16; SDK OTA state u32@20; RAM byte offset u32@24; RAM error u32@28;
 boot ID bytes16@32; running version ASCII[32]@48; build identity ASCII[128]@80;
 running **SDK application SHA**@208 (not the raw file SHA); raw control record@240.
@@ -211,10 +218,61 @@ candidate PEM/candidate leaf/candidate ordered chain hashes@768/800/832/864/
 896/928/960; active notAfter u64@992; remaining zeros.
 
 Ordinary ADMIN receipts retain the existing envelope and durable receipt ledger;
-their bounded JSON snapshot is `{"maintenance_v1":"<1024-byte block base64>",
+their bounded JSON snapshot is `{"maintenance_v2":"<1024-byte block base64>",
 "outcome":N}`. Finish evidence is reproducible through a fresh status nonce after
 loss/reboot. Interpret the control record phase, actual boot/selector truth and
 ADMIN outcome together; never infer completion from capability or HTTP success.
+
+### Current-boot health and TowneCore consumption
+
+Ordinary signed ADMIN JSON snapshots, including VERIFY_STATE, require
+`state_format:2`, `boot_health` (boolean), `recovery` (boolean, actual compiled
+application variant) and `ota_state` (u32 SDK state). The existing full UID,
+installation hash, lifecycle/authority epochs, authority fingerprint, policy,
+boot ID, TLS SPKI and operation bindings remain signed. Unknown/unavailable SDK
+state is `4294967295`, never a successful state. The binary block uses the same
+SDK-state sentinel at offset 20. Neither representation infers health from VALID.
+
+`boot_health`/bit 1 comes only from
+`keyvalet_bootstrap_local_health_confirmed()`: the actual aggregate startup gate,
+including successful SDK trial confirmation/readback where needed. It starts
+false on each boot and is safely read across tasks. A previously VALID image
+that fails this boot's gate reports false while still reporting VALID. A failed
+fresh trial reports false and PENDING_VERIFY. Startup confirmation behavior is
+unchanged. This flag is not operational READY or actuation authorization.
+
+TowneCore must require the new formats (no earlier-M6 fallback), verify the exact
+snapshot hash and existing TLS-key `KEYVALET-STATE-RECEIPT-V1` signature against
+the saved device identity, and correlate fresh backend nonce/operation IDs with
+its exact authorized ADMIN request. ADMIN proofs still bind request, challenge,
+session, boot and accepted installation/lifecycle/authority/policy. Status reads
+require the same live session's VERIFY lease, bound to the current lifecycle
+hash. Match the status boot ID to that freshly verified boot. A historical
+operation receipt is not fresh startup evidence after a reboot or reconnection.
+The standalone binary status does not replace the signed VERIFY identity/epoch
+check; the two form one existing authenticated maintenance exchange.
+
+Before accepting recovery as ready to stage, require `recovery=true`, current
+boot health=true, maintenance/storage health=true, actual expected image and
+slot/selection, and SDK VALID. Final normal acceptance requires recovery=false,
+health=true, SDK VALID and the approved normal image. Preserve the distinction
+between SDK application SHA and raw release-file SHA.
+
+Firmware independently checks current boot health before recovery entry,
+normal-image staging/reattachment and activation. Worker ticks and every chunk
+or finish request abort a live firmware transfer if health is not confirmed;
+no further bytes, STAGED completion or selection is permitted. Existing rejected
+ADMIN/replay bookkeeping still applies. Read-only signed diagnostics remain
+available when their existing identity, TLS and authorization requirements pass.
+No protected storage is cleared or rewritten to repair failed health.
+
+Package metadata requires `maintenance_state_format:2`, and both images must
+contain the maintenance=2 capability. Old-M6 images fail the existing exact
+capability checks, including fallback validation; no compatibility shim is added.
+The 384-byte manifest layout, ADMIN-V1 proof/signature domain, TLS receipt domain,
+512-byte maintenance control records, partitions and identity formats do not
+change. Red needs separately authorized corrected normal and recovery firmware
+before physical OTA qualification; TowneCore changes are a separate task.
 
 ## Validation boundary
 

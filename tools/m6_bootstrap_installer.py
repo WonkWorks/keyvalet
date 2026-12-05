@@ -124,7 +124,7 @@ def load_package(root: Path) -> Package:
             m.get("flash_bytes") == FLASH_BYTES and m.get("flash_mode") == "dio" and
             m.get("flash_frequency_mhz") == 80 and m.get("bootloader_rollback") is True and
             m.get("installation_authorized") is False and m.get("migration_automatic") is False and
-            m.get("operational_enabled") is False and
+            m.get("operational_enabled") is False and m.get("maintenance_state_format") == 2 and
             m.get("bootstrap_usb_protocol") ==
             "KEYVALET-BOOTSTRAP-V1;M5-authority;physical-release;select-adopt-only",
             "Unexpected bootstrap identity, security mode or authorization state")

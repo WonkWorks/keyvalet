@@ -1,5 +1,13 @@
 # M6 ADMIN-V1 and authority lifecycle
 
+The current development baseline requires signed state format 2: ordinary JSON
+snapshots include `state_format:2`, `boot_health`, `recovery` and `ota_state`.
+Maintenance snapshots use `maintenance_v2` with `KVMSTAT2` binary evidence.
+See [current-boot health and consumer requirements](M6_OTA_TLS_MAINTENANCE.md#current-boot-health-and-townecore-consumption).
+ADMIN-V1 proofs and TLS receipt signatures retain their existing bindings and
+domains. Earlier M6 evidence formats are superseded, not negotiated or parsed
+as a fallback. This does not change any protected identity/storage format.
+
 This is an offline-validated firmware foundation, not device acceptance or a
 permission to enable, rotate, deauthorize, flash, publish or connect to hardware.
 Both M6 variants retain the hard lock-actuation inhibit. P2D3 operational lock

@@ -67,7 +67,7 @@ def package(normal, recovery, output, release_id=None):
         'storage_readers':{'trust':[2],'m5_trust_import':[1],'settings':[5],'settings_explicit_import':[4],
             'journal':[1],'journal_history':[2],'replay_marker':[2],'tls':[1],'wifi':[1]},
         'migration_automatic':False,'operational_enabled':False,'ota_transfer_implemented':True,
-        'maintenance_release_id':release_id,'maintenance_state_format':1,
+        'maintenance_release_id':release_id,'maintenance_state_format':2,
         'ota_policy':'guarded ROM normal staging with independent readback; signed physically confirmed recovery trial selection',
         'lan_tls_renewal':'existing key, generation/hash checked candidate, separate listener handoff',
         'protocol_capabilities':{'readiness_v1':True,'operational_diagnostics_v1':True,

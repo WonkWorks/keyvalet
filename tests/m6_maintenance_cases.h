@@ -22,7 +22,8 @@ static cJSON *maintenance_chunk_at(const uint8_t *bytes,size_t length,unsigned o
 static cJSON *maintenance_finish(void){return send(10,"{\"type\":\"admin_maintenance_finish\",\"protocol_version\":1,\"request_id\":\"11111111111111111111111111111111\",\"transfer_id\":\"77777777777777777777777777777777\"}");}
 static void maintenance_evidence(cJSON *r,unsigned kind){
     code(r,"STATE_EVIDENCE");uint8_t bytes[1024],digest[32],pub[65];size_t n;char hex[65],canonical[256];const char *encoded=str(r,"snapshot_base64");
-    CHECK(!mbedtls_base64_decode(bytes,1024,&n,(const uint8_t*)encoded,strlen(encoded))&&n==1024&&!memcmp(bytes,"KVMSTAT1",8)&&bytes[8]==kind);
+    CHECK(!mbedtls_base64_decode(bytes,1024,&n,(const uint8_t*)encoded,strlen(encoded))&&n==1024&&!memcmp(bytes,"KVMSTAT2",8)&&bytes[8]==kind);
+    CHECK(((bytes[10]&2)!=0)==keyvalet_bootstrap_local_health_confirmed());
     mbedtls_sha256(bytes,n,digest,0);keyvalet_admin_hex(digest,32,hex);CHECK(!strcmp(hex,str(r,"snapshot_sha256")));snprintf(canonical,sizeof(canonical),"KEYVALET-STATE-RECEIPT-V1\n%s\n%s\n%s\n%s\n",keyvalet_tls_device_uid(),str(r,"backend_nonce"),str(r,"operation_id"),hex);point(2,pub);CHECK(keyvalet_admin_signature(pub,canonical,str(r,"receipt_signature")));canonical[0]='X';CHECK(!keyvalet_admin_signature(pub,canonical,str(r,"receipt_signature")));
     CHECK(!memmem(bytes,n,"PRIVATE",7)&&!memmem(bytes,n,"ssid",4));
 }
@@ -30,7 +31,7 @@ static void maintenance_admin_receipt(cJSON *r,unsigned kind){
     char bytes[1537]={0},query[512],snapshot[33],operation[33],nonce[65],signature[129],expected[65];strcpy(snapshot,str(r,"snapshot_id"));strcpy(operation,str(r,"operation_id"));strcpy(nonce,str(r,"backend_nonce"));strcpy(signature,str(r,"receipt_signature"));strcpy(expected,str(r,"snapshot_sha256"));size_t length=cJSON_GetObjectItemCaseSensitive(r,"snapshot_bytes")->valueint;
     CHECK(length<sizeof(bytes));for(size_t offset=0;offset<length;offset+=512){size_t count=length-offset;if(count>512)count=512;snprintf(query,sizeof(query),"{\"type\":\"admin_read\",\"protocol_version\":1,\"request_id\":\"%032x\",\"operation_id\":\"%s\",\"snapshot_id\":\"%s\",\"offset\":%u,\"length\":%u}",counter++,operation,snapshot,(unsigned)offset,(unsigned)count);cJSON *part=send(10,query);CHECK(keyvalet_admin_unhex(str(part,"hex"),(uint8_t*)bytes+offset,count));cJSON_Delete(part);}
     uint8_t digest[32],pub[65],view[1024];char actual[65],text[256];size_t n;mbedtls_sha256((uint8_t*)bytes,length,digest,0);keyvalet_admin_hex(digest,32,actual);CHECK(!strcmp(actual,expected));snprintf(text,sizeof(text),"KEYVALET-STATE-RECEIPT-V1\n%s\n%s\n%s\n%s\n",keyvalet_tls_device_uid(),nonce,operation,actual);point(2,pub);CHECK(keyvalet_admin_signature(pub,text,signature));
-    cJSON *state=cJSON_Parse(bytes);CHECK(state);const char *encoded=str(state,"maintenance_v1");CHECK(!mbedtls_base64_decode(view,sizeof(view),&n,(uint8_t*)encoded,strlen(encoded))&&n==1024&&view[8]==kind);cJSON_Delete(state);
+    cJSON *state=cJSON_Parse(bytes);CHECK(state);const char *encoded=str(state,"maintenance_v2");CHECK(!mbedtls_base64_decode(view,sizeof(view),&n,(uint8_t*)encoded,strlen(encoded))&&n==1024&&!memcmp(view,"KVMSTAT2",8)&&view[8]==kind);cJSON_Delete(state);
 }
 static void maintenance_record_digest(uint8_t out[32]){cell_t *c=find("kv_maintenance","fw_v1",false);CHECK(c&&c->size==512);uint8_t raw[512];memcpy(raw,c->bytes,512);memset(raw+72,0,8);memset(raw+508,0,4);mbedtls_sha256(raw,512,out,0);}
 static void maintenance_firmware(void){
@@ -46,6 +47,7 @@ static void maintenance_firmware(void){
     r=operate(KV_ADMIN_FW_STAGE,p,156,0);code(r,"STATE_CONFLICT");cJSON_Delete(r);CHECK(!ota_begin_calls);
     maintenance_verify();maintenance_manifest(manifest,true,disk->apps[1]);r=maintenance_submit_manifest(manifest);code(r,"MANIFEST_INSPECTED_NOT_AUTHORIZED");cJSON_Delete(r);maintenance_payload(p,manifest);
     r=operate(KV_ADMIN_FW_RECOVERY,p,156,1);code(r,"INVALID_SIGNATURE");cJSON_Delete(r);CHECK(!boot_selections);
+    disk->apps[1][128+25]=1;maintenance_payload(p,manifest);r=operate(KV_ADMIN_FW_RECOVERY,p,156,0);code(r,"STATE_CONFLICT");cJSON_Delete(r);CHECK(!boot_selections);disk->apps[1][128+25]=2;maintenance_payload(p,manifest);
     disk->apps[1][128]^=1;r=operate(KV_ADMIN_FW_RECOVERY,p,156,0);code(r,"STATE_CONFLICT");cJSON_Delete(r);disk->apps[1][128]^=1;CHECK(!boot_selections&&!ota_begin_calls);
     r=operate(KV_ADMIN_FW_RECOVERY,p,156,0);code(r,"APPLIED");maintenance_admin_receipt(r,1);cJSON_Delete(r);CHECK(disk->boot==1&&disk->running==0&&boot_selections==1&&!ota_begin_calls);uint8_t record_digest[32];maintenance_record_digest(record_digest);CHECK(memcmp(record_digest,(uint8_t[32]){0},32));
     mbedtls_sha256(disk->apps[1],1024,after,0);CHECK(!memcmp(preserved,after,32));micros+=2000000;keyvalet_maintenance_tick();CHECK(restarts==1);
