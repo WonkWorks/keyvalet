@@ -1,9 +1,46 @@
 # M6 network OTA bench qualification
 
-Offline preparation only. No device has been contacted by this pass. Physical
-adoption, reboot, network transfer and activation require separate authorization.
-Red is disposable qualification hardware; Green remains untouched. No cloud,
-TowneCore custody, historical migration service or permanent updater is required.
+## Accepted physical network OTA
+
+Red completed the first genuine M6-to-M6 network OTA qualification. The saved
+operator-local evidence independently verifies the authority signatures and
+TLS-key-signed receipts for normal inspection, recovery entry, recovery boot,
+network staging, activation and final normal inspection. Final acceptance is
+based on `final-normal-recheck.jsonl`, not the terminal success line or the
+empty evidence file left by the earlier unsuccessful post-reboot connection.
+Raw evidence, failed-attempt records, local profiles, certificates and signer
+inputs remain outside Git under `<private-qualification-evidence>/`. This is a
+local evidence location, not a claim of durable archival backup.
+
+Accepted whole-file firmware SHA-256 identities:
+
+| Role | SHA-256 |
+| --- | --- |
+| Previous normal | `8f9c1ad3a4f29f2d895908f99b640c5061017bd0f494949aee467b02e6938ecd` |
+| Retained recovery | `b3b6dc437e643c08473f5b9754824c5b3e26c3b5662ad5c06941e416b7142eea` |
+| Updated normal | `7b1952d82e6fd34705df33f607461daf0b4d2103037274d2d56c229e26c6d1cd` |
+
+The 1,212,480-byte normal image was uploaded in 1,579 sequential network chunks,
+with eight signed authorization renewals. Durable STAGED evidence binds the
+approved image/manifest and retained recovery. Signed activation selected the
+new normal; final fresh evidence confirms a different boot, normal running and
+selected at `0x290000`, corrected format-2 aggregate health, SDK OTA VALID,
+installation/lifecycle/authority continuity, enrolled-but-disabled lifecycle and
+actuation inhibit. There was no USB firmware transfer during this OTA and recovery was
+not replaced. This does not imply operational READY or lock acceptance.
+
+The corrected firmware implementation originated at source checkpoint
+`75163a5de7262c8b36b1bb154dd897a9b3dbbf79`. The distinct accepted qualification
+image was built reproducibly from clean checkpoint
+`456c139aaff19d94d0b3dc29df28dfd238f8cb53`, using immutable release identity
+`keyvalet-m6-ota-qualification-456c139`. The subsequent host-tooling acceptance
+checkpoint is not the source identity embedded in that installed image. Do not
+rebuild or replace accepted packages to make these commit identifiers match.
+
+The original offline preparation procedure follows. Historical statements about
+"this pass" describe that earlier preparation, not the completed acceptance.
+Further device operations always require separate authorization. Green remains
+untouched; no cloud, TowneCore custody or permanent updater was introduced.
 
 ## Existing authorization prerequisite
 
@@ -151,6 +188,13 @@ authorizing continuation. Never automatically repeat an uncertain activation.
 
 ## Recovery, rollback and publication gates
 
+The forward network OTA above is PASSED. Independent network restoration of an
+approved normal image and deterministic unconfirmed-trial rollback are NOT
+PASSED. M6 factory composition/fresh enrollment for the browser installer,
+GitHub firmware publication, TowneCore loader/avoidable GitHub-console error
+corrections, a complete fresh-board wizard, live TowneCore OTA and operational
+Rx/Tx remain outstanding. Do not infer these results from this qualification.
+
 After the first genuine transfer succeeds, demonstrate recovery restoration with
 another approved public profile: the now-installed changed normal becomes the
 installed-normal pin and the prior accepted normal becomes the target. Retain
@@ -197,7 +241,42 @@ Without the actual failing DevTools request/status, missing assets, rate limits
 and incorrect URLs remain hypotheses; do not hide errors or claim one cause.
 
 No production GitHub release should include profiles, keys, evidence JSONL,
-qualification-only binaries or an unconfirmed-trial fixture. Physical OTA,
-network restore, deterministic rollback and the M6 factory/loader contract remain
-separate acceptance/publication gates. No push, release or physical action is
+qualification-only binaries or an unconfirmed-trial fixture. The accepted forward
+OTA does not close network restore, deterministic rollback or the M6 factory/loader
+contract, which remain separate acceptance/publication gates. No push, release or physical action is
 authorized by a successful offline test.
+
+## Physical-test handoff to Inspect certificate lifecycle
+
+Reconcile TowneCore's existing browser-owned WSS OTA integration against these
+proven requirements; no TowneCore implementation is changed by this checkpoint:
+
+1. The upload exceeds the initial 30-second signed authorization lifetime. The
+   observed failure acknowledged 218,112 bytes before the next chunk was rejected
+   at expiry; one initial proof is insufficient for the whole image.
+2. Renew FIRMWARE_STAGE before expiry (the bench client reserves ten seconds),
+   on the same session/transfer, preserving image, manifest and lifecycle. Check
+   the signed renewal's exact current offset and open-handle/live-transfer flags.
+   Use the latest nonce and operation ID when verifying finish evidence. A lost
+   renewal acknowledgment stops the stream; never retry an uncertain proof.
+3. Expiry closes the SDK handle and resets RAM offset, but leaves AUTHORIZED
+   and sticky ESP_ERR_TIMEOUT diagnostics. Offset zero after closure is not
+   evidence that no bytes were previously written. Fresh verified eligibility
+   may permit a separately authorized transfer from zero, not raw chunk resume.
+4. Historical timeout alone must not invalidate otherwise verified durable
+   STAGED. The narrow host exception requires the exact approved completed
+   record, no live handle/restart and all normal identity/health checks. Other
+   errors remain blocking; firmware revalidates the actual image at activation.
+5. A fixed twelve-second post-reboot connection attempt failed in this test.
+   Fresh later confirm-new-normal succeeded. A bounded reconnect policy may
+   retry read-only verification, never activation, recovery entry or transfer.
+   Separate a failed connection from an uncertain signed mutation outcome.
+6. Persist distinct proof intent, chunk intent/acknowledgment, renewal, durable
+   completion, activation and fresh-boot evidence. Capture bounded rejection
+   codes/timestamps and safe exception details, without credentials or private
+   signer output. Preserve failed-attempt files; never overwrite them.
+
+Review of the temporary operator wrapper found no need for a second updater:
+the reusable guards, renewal and diagnostics reside in the existing client.
+The wrapper's hardcoded paths, real-device bindings, key paths and twelve-second
+single reconnect remain operator-local, not reusable source or acceptance gates.

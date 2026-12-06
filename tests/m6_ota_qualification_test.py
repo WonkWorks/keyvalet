@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Modeled bench client tests; RAM-generated credentials, no sockets or USB."""
 import base64
+import contextlib
 import io
 import json
 from pathlib import Path
@@ -58,6 +59,7 @@ class Model(q.Qualification):
         name = 'recovery' if self.recovery else 'new_normal' if self.target_new else 'installed_normal'
         raw[208:240] = self.p[name + '_bytes'][-32:]
         raw[240:752] = self.raw_record; raw[754] = raw[9] and self.raw_record[6] == 2
+        raw[752] = raw[755] = bool(raw[9] and self.raw_record[6] == 1)
         return bytes(raw)
 
     def evidence(self, m, raw, nonce, operation):
@@ -155,6 +157,28 @@ class Tests(unittest.TestCase):
         with self.assertRaises(ValueError): self.m.transition('activate', s)
         self.assertEqual(self.m.mutations, [])
 
+    def test_expired_authorized_stage_requires_fresh_proof_not_chunk_resume(self):
+        self.m.recovery = True
+        state = self.m.inspect(); self.m.transition('stage', state)
+        self.m.update_record(1)
+        self.m.offset = 0  # close_transfer() discards RAM progress on expiry.
+        raw = bytearray(self.m.block())
+        raw[752:756] = bytes(4)  # Expiry closes the live transfer/SDK handle.
+        struct.pack_into('<I', raw, 28, 0x107)
+        state = q.decode_status(raw)
+        self.assertTrue(self.m.expired_stage(state))
+        count = len(self.m.mutations)
+        self.m.transition('stage', state)
+        self.assertEqual(self.m.mutations[count:], ['FIRMWARE_STAGE'])
+        for index, value in [(752, 1), (753, 1), (754, 1), (755, 1)]:
+            bad = dict(state, raw=state['raw'][:index]+bytes([value])+state['raw'][index+1:])
+            self.assertFalse(self.m.expired_stage(bad))
+        for change in [dict(error=0x102), dict(offset=768), dict(recovery=False), dict(phase=2)]:
+            self.assertFalse(self.m.expired_stage(dict(state, **change)))
+        bad = bytearray(state['record']); bad[472] ^= 1
+        with self.assertRaises(ValueError): self.m.expired_stage(dict(state, record=bytes(bad)))
+        with self.assertRaises(ValueError): self.m.transition('activate', state)
+
     def test_lost_activation_ack_stops_with_durable_public_intent_no_retry(self):
         self.m.recovery = True; s = self.m.inspect(); s = self.m.transition('stage', s)
         self.m.fault = 'lost-ack'
@@ -220,6 +244,84 @@ class Tests(unittest.TestCase):
         ticks = iter([1000000,1000100]); self.m.clock = lambda: next(ticks)
         with self.assertRaises(ValueError): self.m.transition('enter-recovery', s)
         self.assertEqual(self.m.mutations, [])
+
+    def test_failure_diagnostics_preserve_safe_code_and_exception(self):
+        client = q.Qualification(self.p, [], io.StringIO())
+        client.connection = SimpleNamespace(sendall=lambda _: None)
+        client.receive = lambda: dict(request_id='ab'*16,protocol_version=1,
+            accepted=False,code='TRANSFER_NOT_AUTHORIZED')
+        with self.assertRaisesRegex(ValueError,'TRANSFER_NOT_AUTHORIZED'):
+            client.exchange(dict(type='admin_maintenance_chunk',request_id='ab'*16))
+        event=json.loads(client.log.getvalue())
+        self.assertEqual(event['event'],'device-rejection')
+        self.assertEqual(event['code'],'TRANSFER_NOT_AUTHORIZED')
+        output=io.StringIO()
+        with patch.object(sys,'argv',['qualification','--profile',str(self.path),
+                '--signer','synthetic-only','--evidence',str(Path(self.tmp.name)/'failed.jsonl'),'inspect']), \
+             patch.object(q.Qualification,'connect',side_effect=ValueError('MODELED_FAILURE')), \
+             contextlib.redirect_stderr(output):
+            with self.assertRaises(SystemExit):q.main()
+        self.assertIn('ValueError: MODELED_FAILURE',output.getvalue())
+
+    def test_slow_transfer_renews_before_expiry_without_repeating_chunks(self):
+        self.m.recovery = True
+        image_bytes = image(False, b'x' * 25000)
+        self.p['new_normal_bytes'] = image_bytes
+        self.p['new_normal_sha256'] = q.sha(image_bytes)
+        self.p['new_normal_manifest'] = q.manifest(image_bytes, False, self.p['release_id'], q.PARTITION_SHA256)
+        now = [1000000.0]; self.m.clock = lambda: now[0]
+        original = self.m.exchange; chunks = []; renewal_offsets = []
+        def exchange(message):
+            if message['type'] == 'admin_maintenance_chunk':
+                chunks.append(message['offset']); now[0] += 2
+            if message['type'] == 'admin_proof' and message['operation'] == 'FIRMWARE_STAGE':
+                renewal_offsets.append(self.m.offset)
+            return original(message)
+        self.m.exchange = exchange
+        state = self.m.inspect(); result = self.m.transition('stage', state)
+        self.assertEqual(result['phase'], 2)
+        self.assertGreater(len(renewal_offsets), 1)
+        self.assertEqual(chunks, list(range(0, len(image_bytes), 768)))
+        self.assertEqual(renewal_offsets[0], 0)
+        self.assertTrue(all(offset > 0 for offset in renewal_offsets[1:]))
+        self.assertIn('transfer-renewed', self.m.log.getvalue())
+
+    def test_completed_stage_historical_timeout_does_not_block_guarded_activation(self):
+        self.m.recovery = True
+        state = self.m.inspect(); self.m.transition('stage', state)
+        self.m.offset = 0  # Production finish closes/reset RAM transfer state.
+        raw = bytearray(self.m.block()); struct.pack_into('<I', raw, 28, 0x107)
+        state = q.decode_status(raw)
+        self.assertTrue(self.m.completed_stage_with_historical_timeout(state))
+        for change in [dict(error=0x102),dict(recovery=False),dict(phase=1),dict(offset=768)]:
+            self.assertFalse(self.m.completed_stage_with_historical_timeout(dict(state,**change)))
+        for index, value in [(752,1),(753,1),(754,0),(755,1)]:
+            bad = dict(state,raw=state['raw'][:index]+bytes([value])+state['raw'][index+1:])
+            self.assertFalse(self.m.completed_stage_with_historical_timeout(bad))
+        corrupt = bytearray(state['record']); corrupt[472] ^= 1
+        with self.assertRaises(ValueError):self.m.completed_stage_with_historical_timeout(dict(state,record=bytes(corrupt)))
+        self.m.transition('activate',state)
+        self.assertEqual(self.m.mutations[-1],'FIRMWARE_ACTIVATE')
+
+    def test_expired_or_lost_renewal_stops_without_retry(self):
+        for fault in ('expired', 'lost'):
+            with self.subTest(fault=fault):
+                m = Model(self.p, self.key, self.tls); m.recovery = True
+                now = [1000000.0]; m.clock = lambda: now[0]
+                original = m.exchange; chunks = []; proofs = []
+                def exchange(message):
+                    if message['type'] == 'admin_maintenance_chunk':
+                        chunks.append(message['offset'])
+                        now[0] += 31 if fault == 'expired' else 21
+                    if message['type'] == 'admin_proof' and message['operation'] == 'FIRMWARE_STAGE':
+                        proofs.append(message['operation_id'])
+                        if fault == 'lost' and len(proofs) == 2:
+                            raise ConnectionError('modeled lost renewal acknowledgment')
+                    return original(message)
+                m.exchange = exchange; state = m.inspect()
+                with self.assertRaises((ValueError, ConnectionError)): m.transition('stage', state)
+                self.assertEqual(chunks, [0])
+                self.assertEqual(len(proofs), 1 if fault == 'expired' else 2)
 
 
 if __name__ == '__main__': unittest.main()

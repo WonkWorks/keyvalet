@@ -183,7 +183,12 @@ class Qualification:
         self.connection.sendall(header + mask + bytes(v ^ mask[i % 4] for i, v in enumerate(raw)))
         r = self.receive()
         require(r.get('request_id') == message['request_id'] and r.get('protocol_version') == 1)
-        require(r.get('accepted', True) is True, 'Device rejected operation; inspect evidence, no retry')
+        code = r.get('code', '')
+        safe_code = code if isinstance(code, str) and re.fullmatch('[A-Z0-9_]{1,64}', code) else 'UNSPECIFIED'
+        if r.get('accepted', True) is not True:
+            self.record('device-rejection', request_type=message['type'],
+                request_id=message['request_id'], code=safe_code, at=self.clock())
+        require(r.get('accepted', True) is True, 'Device rejected operation: ' + safe_code + '; no retry')
         return r
 
     def request(self, frame_type, **values):
@@ -233,6 +238,7 @@ class Qualification:
         require(r['type'] == 'admin_result' and r['code'] == ('VERIFIED' if operation == 'VERIFY_STATE' else 'APPLIED'))
         result = self.receipt(r, nonce, op)
         require(self.clock() < proof['expires_at'], 'Proof expired; fresh evidence required')
+        self.last_proof_expires = proof['expires_at']
         if operation == 'VERIFY_STATE':
             return result
         require(set(result) == {'maintenance_v2', 'outcome'} and result['outcome'] == 2)
@@ -273,7 +279,9 @@ class Qualification:
 
     def transition(self, action, s):
         require(action in ['enter-recovery', 'stage', 'activate'])
-        require(s['selected'] == s['running'] and not s['error'])
+        require(s['selected'] == s['running'] and
+            (not s['error'] or action == 'stage' and self.expired_stage(s)
+             or action == 'activate' and self.completed_stage_with_historical_timeout(s)))
         require(s['recovery'] == (action != 'enter-recovery'))
         nonce = token(32)
         common = bytes.fromhex(nonce) + struct.pack('<Q', int(self.p['policy_revision']))
@@ -300,9 +308,36 @@ class Qualification:
         self.check_record(result, 'recovery' if action == 'enter-recovery' else 'new_normal')
         if action == 'stage':
             image = self.p['new_normal_bytes']
+            def renew_if_needed(offset):
+                nonlocal nonce, payload, stage_operation
+                if self.clock() < self.last_proof_expires - 10:
+                    return
+                # Renew BEFORE expiry on this same WSS session and transfer.
+                # Production preserves the open handle/offset only for an
+                # exact live transfer/image/lifecycle match. Never reconnect
+                # or restart a chunk stream under an uncertain authorization.
+                require(self.clock() < self.last_proof_expires,
+                    'Transfer authorization expired; stop and inspect, no retry')
+                nonce = token(32)
+                payload = bytes.fromhex(nonce) + payload[32:]
+                renewed = self.admin('FIRMWARE_STAGE', payload, nonce)
+                stage_operation = self.last_operation
+                require(renewed['transfer'] == transfer and renewed['phase'] == 1
+                    and renewed['offset'] == offset and renewed['raw'][752] == 1
+                    and renewed['raw'][755] == 1
+                    and renewed['record'][24:40].hex() == stage_operation,
+                    'Transfer renewal state mismatch; stop and inspect')
+                self.check_record(renewed, 'new_normal')
+                self.record('transfer-renewed', transfer=transfer, offset=offset,
+                    operation_id=stage_operation, expires_at=self.last_proof_expires)
             for offset in range(0, len(image), 768):
+                renew_if_needed(offset)
+                self.record('chunk-intent', transfer=transfer, offset=offset,
+                    length=len(image[offset:offset + 768]), at=self.clock())
                 r = self.request('admin_maintenance_chunk', transfer_id=transfer, offset=offset, hex=image[offset:offset + 768].hex())
                 require(r['code'] == 'CHUNK_ACCEPTED' and r['offset'] == min(offset + 768, len(image)))
+                self.record('chunk-acknowledged', transfer=transfer, offset=r['offset'], at=self.clock())
+            renew_if_needed(len(image))
             r = self.request('admin_maintenance_finish', transfer_id=transfer)
             require(r['code'] == 'STATE_EVIDENCE')
             raw = base64.b64decode(r['snapshot_base64'], validate=True)
@@ -313,6 +348,26 @@ class Qualification:
             self.record('durable-staged', envelope=r)
         self.record('transition-completed', action=action, transfer=transfer)
         return result
+
+    def expired_stage(self, s):
+        # expire()/close_transfer() retain AUTHORIZED and a sticky RAM timeout,
+        # but destroy the SDK handle/progress. Only a NEW signed stage can
+        # restart at zero; this never authorizes raw chunk resume or activation.
+        if not (s['error'] == 0x107 and s['recovery'] and s['phase'] == 1
+                and s['offset'] == 0 and not any(s['raw'][752:756])):
+            return False
+        self.check_record(s, 'new_normal')
+        return True
+
+    def completed_stage_with_historical_timeout(self, s):
+        # s_error is sticky RAM diagnostics, not a staging outcome. A completed
+        # signed STAGED record plus firmware's activation-time image validation
+        # is authoritative. Never relax any other error or in-flight state.
+        if not (s['error'] == 0x107 and s['recovery'] and s['phase'] == 2
+                and s['offset'] == 0 and s['raw'][752:756] == b'\x00\x00\x01\x00'):
+            return False
+        self.check_record(s, 'new_normal')
+        return True
 
     def check_record(self, s, name):
         record = s['record']
@@ -340,8 +395,11 @@ def main():
                 require(not s['recovery'] and s['running'] == s['selected'] == 0x290000)
                 q.record('NETWORK_OTA_CONFIRMED', normal_sha256=p['new_normal_sha256'])
             print('Stage verified; inspect evidence. No automatic reconnect, retry or next stage.')
-    except Exception:
-        parser.exit(1, 'STOP: qualification failed or outcome uncertain. Preserve evidence; do not repeat activation blindly.\n')
+    except Exception as error:
+        # No signer stdout/stderr, proof, key material or raw response is printed.
+        detail = str(error).replace('\n', ' ')[:256] if isinstance(error, (ValueError, OSError)) else ''
+        parser.exit(1, 'STOP: ' + type(error).__name__ + ': ' + detail +
+            '; qualification failed or outcome uncertain. Preserve evidence; do not repeat activation blindly.\n')
     finally:
         if q:
             q.close()
