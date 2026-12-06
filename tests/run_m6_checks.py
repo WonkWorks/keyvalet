@@ -42,7 +42,8 @@ with tempfile.TemporaryDirectory(prefix='keyvalet-m6-regressions-') as directory
     scripts=['config_http_test','hardware_profile_test','journal_json_test','m5_acceptance_contract_test',
         'm7_purpose_neutral_test','m7_journal_sync_test','stack_allocation_contract_test','tls_transport_test',
         'usb_wifi_tool_test','ws_client_test','ws_receive_test','tls_identity_test','m6_foundation_test','readiness_test','m6_channels_test','m6_admin_test',
-        'm6_bootstrap_installer_test','m6_bootstrap_transport_test','m6_bootstrap_usb_test','m6_ota_qualification_test']
+        'm6_bootstrap_installer_test','m6_bootstrap_transport_test','m6_bootstrap_usb_test','m6_ota_qualification_test',
+        'm6_factory_usb_test','m6_factory_package_test']
     for name in scripts:
         c=subprocess.run([sys.executable,str(ROOT/f'tests/{name}.py')],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
         results.append({'name':name,'passed':c.returncode==0});print(name,c.stdout,flush=True)

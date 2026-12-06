@@ -64,11 +64,12 @@ def canonical(begin: bytes, nonce: bytes, parameters: bytes) -> str:
 
 
 class UsbDevice:
-    def __init__(self, fd):
-        self.fd, self.decoder = fd, Decoder()
+    def __init__(self, fd, protocol_rpc=RPC):
+        self.fd, self.decoder, self.protocol_rpc = fd, Decoder(), protocol_rpc
 
     def rpc(self, body: bytes) -> list[str]:
-        write_serial(self.fd, packet(body))
+        require(0 < len(body) <= 253, "Invalid vendor RPC size")
+        write_serial(self.fd, frame(3, bytes((self.protocol_rpc, len(body))) + body))
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             if not select.select([self.fd], [], [], 1)[0]:
@@ -80,7 +81,7 @@ class UsbDevice:
             for event in events:
                 if event["event"] == "error" and event["value"]:
                     raise RuntimeError("Bootstrap rejected; inspect device and restart with a fresh challenge")
-                if event["event"] == "result" and event["command"] == RPC:
+                if event["event"] == "result" and event["command"] == self.protocol_rpc:
                     return event["values"]
         raise RuntimeError("USB timeout; result is uncertain; inspect after reboot")
 

@@ -3,6 +3,7 @@ set(keyvalet_sources
     "lifecycle.c"
     "bootstrap.c"
     "bootstrap_usb.c"
+    "factory_usb.c"
     "protocol_json.c"
     "readiness.c"
     "readiness_service.c"

@@ -13,6 +13,8 @@
 #include "bootstrap.h"
 #include "bootstrap_usb.h"
 #include "admin_usb.h"
+#include "factory_usb.h"
+#include "admin_protocol.h"
 #include "esp_image_format.h"
 #include "esp_flash.h"
 #include "mbedtls/ecdsa.h"
@@ -39,6 +41,9 @@ static const esp_partition_t partitions[2]={{.type=0,.subtype=16,.address=0x1000
 #endif
 static unsigned boot_partition=RUNNING;
 static uint8_t key[65],fp[32],legacy_hash[32];
+static uint8_t table_bytes[3072];
+static uint8_t test_rpc=KEYVALET_BOOTSTRAP_USB_RPC;
+static bool tls_ok=true;
 static const char uid[]="keyvalet-001122abcdef";
 #define CHECK(x) do{if(!(x)){fprintf(stderr,"bootstrap USB line %d: %s\n",__LINE__,#x);abort();}disk->checks++;}while(0)
 SemaphoreHandle_t xSemaphoreCreateMutex(void){SemaphoreHandle_t m=malloc(sizeof(*m));assert(m&&!pthread_mutex_init(m,NULL));return m;}
@@ -48,10 +53,10 @@ void esp_fill_random(void *p,size_t n){uint8_t *b=p;for(size_t i=0;i<n;i++)b[i]=
 int64_t esp_timer_get_time(void){return micros;}
 esp_err_t esp_read_mac(uint8_t *m,int t){(void)t;const uint8_t mac[]={0,0x11,0x22,0xab,0xcd,0xef};memcpy(m,mac,6);return ESP_OK;}
 esp_err_t nvs_open(const char *name,int mode,nvs_handle_t *h){CHECK(!strcmp(name,"keyvalet")&&mode==NVS_READWRITE);*h=1;return ESP_OK;}
-esp_err_t nvs_get_blob(nvs_handle_t h,const char *name,void *p,size_t *n){CHECK(h==1&&!strcmp(name,"trust_v1"));size_t cap=*n;*n=disk->size;if(!p)return ESP_OK;if(cap<disk->size)return ESP_ERR_NVS_INVALID_LENGTH;memcpy(p,disk->trust,disk->size);if(disk->fault==3&&disk->size==512)((uint8_t*)p)[20]^=1;return ESP_OK;}
+esp_err_t nvs_get_blob(nvs_handle_t h,const char *name,void *p,size_t *n){CHECK(h==1&&!strcmp(name,"trust_v1"));if(!disk->size)return ESP_ERR_NVS_NOT_FOUND;size_t cap=*n;*n=disk->size;if(!p)return ESP_OK;if(cap<disk->size)return ESP_ERR_NVS_INVALID_LENGTH;memcpy(p,disk->trust,disk->size);if(disk->fault==3&&disk->size==512)((uint8_t*)p)[20]^=1;return ESP_OK;}
 esp_err_t nvs_set_blob(nvs_handle_t h,const char *name,const void *p,size_t n){CHECK(h==1&&!strcmp(name,"trust_v1")&&n==512);memcpy(pending,p,n);pending_size=n;disk->writes++;return ESP_OK;}
 esp_err_t nvs_commit(nvs_handle_t h){CHECK(h==1);if(disk->fault==1)return ESP_FAIL;memcpy(disk->trust,pending,pending_size);disk->size=pending_size;return disk->fault==2?ESP_FAIL:ESP_OK;}
-esp_err_t keyvalet_replay_store_init(bool enrolled,keyvalet_replay_window_t *r){CHECK(enrolled);memset(r,0,sizeof(*r));return ESP_OK;}
+esp_err_t keyvalet_replay_store_init(bool enrolled,keyvalet_replay_window_t *r){CHECK(enrolled||!disk->size);memset(r,0,sizeof(*r));return ESP_OK;}
 bool keyvalet_settings_healthy(void){return healthy;}
 bool keyvalet_maintenance_healthy(void){return healthy;}
 esp_err_t keyvalet_lock_maintenance_begin(void){CHECK(!maintenance);maintenance=true;return ESP_OK;}
@@ -72,13 +77,18 @@ esp_err_t esp_image_verify(int mode,const esp_partition_pos_t *p,esp_image_metad
 esp_err_t esp_partition_read(const esp_partition_t *p,size_t at,void *out,size_t n){CHECK(at+n<=128);memcpy(out,apps[p==&partitions[0]?0:1]+at,n);return ESP_OK;}
 esp_err_t esp_ota_set_boot_partition(const esp_partition_t *p){CHECK(p==&partitions[1]);boot_partition=1;disk->selection++;return disk->fault==2?ESP_FAIL:ESP_OK;}
 void *esp_flash_default_chip;
-esp_err_t esp_flash_read(void *chip,void *out,uint32_t at,size_t n){(void)chip;CHECK(at+n<=128);memcpy(out,loader+at,n);return ESP_OK;}
+esp_err_t esp_flash_read(void *chip,void *out,uint32_t at,size_t n){(void)chip;if(at>=0x8000&&at+n<=0x8c00){memcpy(out,table_bytes+at-0x8000,n);return ESP_OK;}CHECK(at+n<=128);memcpy(out,loader+at,n);return ESP_OK;}
+esp_err_t keyvalet_tls_public_status_get(keyvalet_tls_public_status_t *s){memset(s,0,sizeof(*s));s->active=s->ready=s->writable=s->fingerprints_valid=tls_ok;memset(s->spki_sha256,0x11,32);memset(s->leaf_sha256,0x22,32);return ESP_OK;}
 bool usb_serial_jtag_is_connected(void){return true;}
 int usb_serial_jtag_write_bytes(const void *p,size_t n,unsigned t){(void)t;CHECK(output_size+n<=sizeof(output));memcpy(output+output_size,p,n);output_size+=n;return (int)n;}
 int usb_serial_jtag_read_bytes(void *p,size_t n,unsigned t){(void)t;CHECK(n==1);if(input_at==input_size)longjmp(drained,1);*(uint8_t*)p=input[input_at++];return 1;}
 const esp_app_desc_t *esp_app_get_description(void){static esp_app_desc_t d;return &d;}
 const char *keyvalet_network_device_id(void){return "keyvalet-abcdef";}
-esp_err_t keyvalet_network_status_get(keyvalet_network_status_t *s){memset(s,0,sizeof(*s));return ESP_OK;}
+esp_err_t keyvalet_network_status_get(keyvalet_network_status_t *s){memset(s,0,sizeof(*s));
+#ifdef FACTORY_TEST
+ s->connected=tls_ok;
+#endif
+ return ESP_OK;}
 esp_err_t keyvalet_network_configure(const keyvalet_wifi_credentials_t *c){(void)c;return ESP_ERR_NOT_ALLOWED;}
 esp_err_t keyvalet_network_scan(void){return ESP_ERR_NOT_ALLOWED;}
 void keyvalet_tls_status_get(keyvalet_tls_status_t *s){memset(s,0,sizeof(*s));}
@@ -87,7 +97,7 @@ void keyvalet_tls_usb_expire(void){}
 
 static char answers[6][256];static unsigned answer_count;
 static bool exchange(const uint8_t *body,size_t n,int corruption){
- uint8_t payload[255]={KEYVALET_BOOTSTRAP_USB_RPC,(uint8_t)n};memcpy(payload+2,body,n);
+ uint8_t payload[255]={test_rpc,(uint8_t)n};memcpy(payload+2,body,n);
  if(corruption==2)payload[0]=0x85;
  if(corruption==3)payload[1]--;
  input_size=keyvalet_improv_frame(input,3,payload,n+2);input_at=output_size=answer_count=0;
@@ -97,7 +107,7 @@ static bool exchange(const uint8_t *body,size_t n,int corruption){
  for(size_t at=0;at+10<=output_size;at++)if(!memcmp(output+at,"IMPROV",6)){
   size_t length=output[at+8],end=at+10+length;CHECK(end<=output_size);
   uint8_t checksum=0;for(size_t i=at;i<end-1;i++)checksum+=output[i];CHECK(checksum==output[end-1]);
-  if(output[at+7]==4&&output[at+9]==KEYVALET_BOOTSTRAP_USB_RPC){
+  if(output[at+7]==4&&output[at+9]==test_rpc){
    size_t cursor=at+11;while(cursor<end-1){size_t size=output[cursor++];CHECK(answer_count<6&&size<256&&cursor+size<=end-1);memcpy(answers[answer_count],output+cursor,size);answers[answer_count++][size]=0;cursor+=size;}success=true;
   }
   at=end-1;
@@ -178,9 +188,15 @@ static void reboot_check(void){setup();CHECK(!exchange(disk->old_proof,129,0));u
 #endif
 }
 static void child(unsigned which,bool reboot){pid_t p=fork();CHECK(p>=0);if(!p){disk->boots++;if(reboot)reboot_check();else scenario(which);_exit(0);}int status;CHECK(waitpid(p,&status,0)==p&&WIFEXITED(status)&&WEXITSTATUS(status)==0);}
+#ifdef FACTORY_TEST
+#include "m6_factory_usb_cases.h"
+#endif
 int main(void){disk=mmap(NULL,sizeof(*disk),PROT_READ|PROT_WRITE,MAP_SHARED|MAP_ANONYMOUS,-1,0);assert(disk!=MAP_FAILED);
  mbedtls_ecp_group g;mbedtls_ecp_group_init(&g);CHECK(!mbedtls_ecp_group_load(&g,MBEDTLS_ECP_DP_SECP256R1));size_t n;CHECK(!mbedtls_ecp_point_write_binary(&g,&g.G,MBEDTLS_ECP_PF_UNCOMPRESSED,&n,key,65));mbedtls_ecp_group_free(&g);mbedtls_sha256(key,65,fp,0);
  memset(apps[0],7,128);memset(apps[1],8,128);memset(loader,9,128);
+#ifdef FACTORY_TEST
+ return factory_main();
+#endif
  unsigned scenarios=0;
  for(unsigned which=0;which<=19;which++){
   unsigned checks=disk->checks;memset(disk,0,sizeof(*disk));disk->checks=checks;disk->size=104;put32(disk->trust,0x4b565452);put32(disk->trust+4,1);memcpy(disk->trust+8,"keyvalet-abcdef",15);memcpy(disk->trust+32,key,65);put32(disk->trust+100,keyvalet_replay_crc32(disk->trust,100));mbedtls_sha256(disk->trust,104,legacy_hash,0);

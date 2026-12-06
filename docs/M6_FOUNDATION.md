@@ -114,11 +114,13 @@ the accepted Prototype 2 SEC1 fingerprint is
 `a03bd9e952fd4fda03a95fe1a196774544e386b8b66fb36be0b26ac9e0b5ba5e`.
 
 `keyvalet_security_create_lifecycle()` is a separate internal persistence boundary
-for future fresh v0.6.0 enrollment: hardware UID match, healthy settings,
+for fresh v0.6.0 enrollment: hardware UID match, healthy settings,
 maintenance quiescence, explicit authorizer, absent trust only, disabled initial
 aggregate, commit and exact readback. It shares the lifecycle writer with adoption;
 it never writes M5 format and refuses tombstones, import input and corrupt stores.
-It is not exposed by USB/LAN and does not invent a replacement enrollment ceremony.
+The subsequent [factory enrollment contract](M6_FACTORY_ENROLLMENT.md) calls this
+boundary only through a distinct USB-only, candidate-signed, GPIO2-confirmed
+FRESH ceremony. It remains unavailable as a general LAN enrollment operation.
 
 The subsequent signed physical bootstrap USB bridge calls the migration boundary.
 The installer establishes recovery health and loader identity before normal

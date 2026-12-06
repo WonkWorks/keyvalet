@@ -72,7 +72,7 @@ void keyvalet_bootstrap_usb_expire(void){
     if(s_live&&esp_timer_get_time()>=s_deadline)clear();
     xSemaphoreGive(s_lock);
 }
-static bool image_hash(const esp_partition_t *partition,size_t size,
+bool keyvalet_bootstrap_image_hash(const esp_partition_t *partition,size_t size,
     const uint8_t expected[32],const char *version){
     if(!partition||partition->type!=ESP_PARTITION_TYPE_APP||partition->size!=0x280000||
         (partition->address!=0x10000&&partition->address!=0x290000)||!size||size>partition->size)
@@ -95,7 +95,7 @@ static bool image_hash(const esp_partition_t *partition,size_t size,
     if(ok)ok=mbedtls_sha256_finish(&sha,actual)==0&&!memcmp(actual,expected,32);
     mbedtls_sha256_free(&sha);return ok;
 }
-static bool loader_hash(size_t size,const uint8_t expected[32]){
+bool keyvalet_bootstrap_loader_hash(size_t size,const uint8_t expected[32]){
     if(!size||size>0x8000)return false;
     mbedtls_sha256_context sha;mbedtls_sha256_init(&sha);
     bool ok=mbedtls_sha256_starts(&sha,0)==0;
@@ -125,7 +125,7 @@ static bool recovery_health(const uint8_t *body,size_t length,keyvalet_tls_usb_r
     keyvalet_trust_storage_t trust=keyvalet_security_trust_storage();
     if(trust==KEYVALET_TRUST_INVALID||!running||esp_ota_get_boot_partition()!=running||
        esp_ota_get_state_partition(running,&state)!=ESP_OK||state!=ESP_OTA_IMG_VALID||
-       !image_hash(running,le32(body+81),body+49,"0.6.0-m6-recovery"))return false;
+       !keyvalet_bootstrap_image_hash(running,le32(body+81),body+49,"0.6.0-m6-recovery"))return false;
     uint8_t evidence[125]={1,0x0f};char boot[33],encoded[251];
     const char *uid=keyvalet_tls_device_uid();
     if(strlen(uid)!=21||!keyvalet_readiness_service_boot(boot)||
@@ -184,9 +184,9 @@ static bool apply_select(void){
     esp_ota_img_states_t state;
     if(!keyvalet_bootstrap_local_health_confirmed()||!running||!target||
        esp_ota_get_state_partition(running,&state)!=ESP_OK||
-       state!=ESP_OTA_IMG_VALID||!loader_hash(le32(s_begin+191),s_begin+151)||
-       !image_hash(running,le32(s_begin+187),s_begin+119,"0.6.0-m6-recovery")||
-       !image_hash(target,le32(s_begin+183),s_begin+87,"0.6.0-m6-normal"))return false;
+       state!=ESP_OTA_IMG_VALID||!keyvalet_bootstrap_loader_hash(le32(s_begin+191),s_begin+151)||
+       !keyvalet_bootstrap_image_hash(running,le32(s_begin+187),s_begin+119,"0.6.0-m6-recovery")||
+       !keyvalet_bootstrap_image_hash(target,le32(s_begin+183),s_begin+87,"0.6.0-m6-normal"))return false;
     return keyvalet_bootstrap_select_trial(target,le32(s_begin+183),s_begin+87,
         accept_image,s_begin)==ESP_OK && esp_ota_get_boot_partition()==target;
 #else
@@ -198,9 +198,9 @@ static bool apply_adopt(const uint8_t proof[PROOF_BYTES]){
     const esp_partition_t *running=esp_ota_get_running_partition();
     const esp_partition_t *other=esp_ota_get_next_update_partition(running);
     if(!keyvalet_bootstrap_local_health_confirmed()||!keyvalet_bootstrap_pair_validated()||
-       !loader_hash(le32(s_begin+191),s_begin+151)||
-       !image_hash(running,le32(s_begin+183),s_begin+87,"0.6.0-m6-normal")||
-       !image_hash(other,le32(s_begin+187),s_begin+119,"0.6.0-m6-recovery"))return false;
+       !keyvalet_bootstrap_loader_hash(le32(s_begin+191),s_begin+151)||
+       !keyvalet_bootstrap_image_hash(running,le32(s_begin+183),s_begin+87,"0.6.0-m6-normal")||
+       !keyvalet_bootstrap_image_hash(other,le32(s_begin+187),s_begin+119,"0.6.0-m6-recovery"))return false;
     uint8_t key[65],fp[32],old[32];
     if(keyvalet_security_bootstrap_legacy(key,fp,old)!=ESP_OK||
        memcmp(fp,s_begin+23,32)||memcmp(old,s_begin+55,32))return false;
