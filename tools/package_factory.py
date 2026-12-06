@@ -13,6 +13,7 @@ from package_bootstrap import inspect
 from package_firmware import PARTITIONS, PARTITION_SHA256, checked_image, require
 
 CAPABILITY = b'KVM6FRESH' + bytes([1, 1, 2, 0, 0, 0, 0])
+NETWORK_CAPABILITY = b'KVM6NET1' + bytes([1,0x80,1,0,0,0,0,0])
 PLAN = [('bootloader-m6-rollback.bin', 0), ('partition-table.bin', 0x8000),
         ('ota-data-factory.bin', 0xd000), ('keyvalet-m6-recovery.bin', 0x10000),
         ('keyvalet-m6-normal.bin', 0x290000)]
@@ -44,7 +45,7 @@ def validate_assets(blobs, release):
             'flash_frequency_mhz','esp_idf','bootloader_rollback','maintenance_state_format','fresh_enrollment',
             'source_commit','source_tree','files','programming_plan','partitions','required_erased_regions',
             'initial_ota','virgin_only','erase_all_allowed','independent_readback_required','installation_authorized',
-            'actuation_inhibited','virgin_check','post_write_verification'}, 'Unexpected/missing release fields')
+            'actuation_inhibited','virgin_check','post_write_verification','network_usb_protocol'}, 'Unexpected/missing release fields')
     require(release['schema'] == 'keyvalet-m6-factory-v1' and release['status'] == 'development'
             and re.fullmatch(r'[A-Za-z0-9_.-]{1,63}', release['release_id'])
             and release['release_id'].lower() != 'latest', 'Wrong release identity/status')
@@ -52,7 +53,8 @@ def validate_assets(blobs, release):
             and release['flash_bytes'] == 0x800000 and release['flash_mode'] == 'dio'
             and release['flash_frequency_mhz'] == 80 and release['esp_idf'] == 'v5.5.5'
             and release['bootloader_rollback'] is True and release['maintenance_state_format'] == 2
-            and release['fresh_enrollment'] == 'KEYVALET-FRESH-ENROLL-V1;FRESH;USB;GPIO2', 'Wrong geometry/capability')
+            and release['fresh_enrollment'] == 'KEYVALET-FRESH-ENROLL-V1;FRESH;USB;GPIO2'
+            and release['network_usb_protocol']=='NETWORK-USB-V1', 'Wrong geometry/capability')
     require(release['virgin_only'] is True and release['erase_all_allowed'] is False
             and release['independent_readback_required'] is True and release['installation_authorized'] is False
             and release['actuation_inhibited'] is True, 'Unsafe installation policy')
@@ -75,6 +77,7 @@ def validate_assets(blobs, release):
     for variant in ('normal', 'recovery'):
         app = blobs[f'keyvalet-m6-{variant}.bin']
         require(app.count(CAPABILITY) == 1, 'Missing/ambiguous fresh enrollment capability')
+        require(app.count(NETWORK_CAPABILITY) == 1, 'Missing/ambiguous assigned IPv4 USB capability')
         require(blobs[f'{variant}.ota.manifest'] == ota_manifest(app, variant == 'recovery',
                 release['release_id'], PARTITION_SHA256), 'Incorrect OTA manifest/image binding')
     require(blobs['keyvalet-m6-normal.bin'] != blobs['keyvalet-m6-recovery.bin'], 'Duplicated applications')
@@ -132,6 +135,7 @@ def package(normal, recovery, output, release_id):
         'flash_bytes':0x800000, 'flash_mode':'dio', 'flash_frequency_mhz':80, 'esp_idf':'v5.5.5',
         'bootloader_rollback':True, 'maintenance_state_format':2,
         'fresh_enrollment':'KEYVALET-FRESH-ENROLL-V1;FRESH;USB;GPIO2',
+        'network_usb_protocol':'NETWORK-USB-V1',
         'source_commit':provenance['normal']['source_commit'], 'source_tree':provenance['normal']['source_tree'],
         'files':files, 'programming_plan':plan(files), 'partitions':[list(p) for p in PARTITIONS],
         'required_erased_regions':[{'offset':o,'bytes':n} for o,n in EMPTY],

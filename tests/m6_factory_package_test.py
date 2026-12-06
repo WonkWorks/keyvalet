@@ -107,7 +107,7 @@ int main(int argc,char **argv){assert(argc==2);uint8_t initial[8192];FILE *file=
             for variant in ('normal','recovery'):
                 build=root/variant;build.mkdir();(build/'partition_table').mkdir()
                 (build/'partition_table/partition-table.bin').write_bytes(table)
-                (build/'keyvalet.bin').write_bytes(factory.CAPABILITY+capability(variant=='recovery')+variant.encode())
+                (build/'keyvalet.bin').write_bytes(factory.CAPABILITY+factory.NETWORK_CAPABILITY+capability(variant=='recovery')+variant.encode())
                 (build/'boot.bin').write_bytes(b'bootloader');builds[variant]=build
             def capture(build,variant):
                 return dict(source_commit='a'*40,source_tree='b'*40,idf_commit='c'*40,mbedtls_commit='d'*40,
@@ -119,9 +119,13 @@ int main(int argc,char **argv){assert(argc==2);uint8_t initial[8192];FILE *file=
                 for repeat in ('a','b'): factory.package(builds['normal'],builds['recovery'],root/repeat,'keyvalet-v0.6.0-dev-factory1')
                 a={p.name:p.read_bytes() for p in (root/'a').iterdir()};b={p.name:p.read_bytes() for p in (root/'b').iterdir()};self.assertEqual(a,b)
                 release=json.loads(a['release.json']);factory.validate_assets(a,release)
-                for field,value in [('flash_bytes',4194304),('bootloader_rollback',False),('maintenance_state_format',1)]:
+                for field,value in [('flash_bytes',4194304),('bootloader_rollback',False),('maintenance_state_format',1),('network_usb_protocol','obsolete')]:
                     bad=copy.deepcopy(release);bad[field]=value
                     with self.subTest(field=field),self.assertRaises(ValueError): factory.validate_assets(a,bad)
+                missing=dict(a);image_name='keyvalet-m6-normal.bin'
+                missing[image_name]=missing[image_name].replace(factory.NETWORK_CAPABILITY,b'X'+factory.NETWORK_CAPABILITY[1:])
+                bad=copy.deepcopy(release);bad['files'][image_name]['sha256']=factory.sha(missing[image_name])
+                with self.assertRaisesRegex(ValueError,'IPv4 USB capability'): factory.validate_assets(missing,bad)
                 for kind in ('offset','erase_end','bytes'):
                     bad=copy.deepcopy(release);bad['programming_plan'][3][kind]+=4096
                     with self.subTest(kind=kind),self.assertRaises(ValueError): factory.validate_assets(a,bad)

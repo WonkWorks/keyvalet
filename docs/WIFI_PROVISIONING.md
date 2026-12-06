@@ -22,7 +22,9 @@ M10 adds only a separate, explicitly KeyValet-specific USB public-key staging
 RPC `0x81` to this same receiver. It is not Wi-Fi configuration or completed
 enrollment. Physical button participation and the existing WebSocket proof still
 establish persistent trust. See [PROTOCOL — Enrollment](PROTOCOL.md#enrollment)
-for its exact contract; all standard Improv and M9 `0x80` behavior stays intact.
+for that historical contract. Standard Improv behavior stays intact; current M6
+replaces the historical `0x80` response as specified below. M6 enrollment uses
+the separate FRESH ceremony, not `0x81`.
 
 ## Credential lifecycle
 
@@ -87,19 +89,23 @@ frame. RPC data has its own command/length and length-prefixed UTF-8 strings.
 | `0x03` Device information | `KeyValet`, firmware version, `ESP32-C6`, canonical device ID |
 | `0x04` Networks | SSID, RSSI, standard YES/NO authentication flag; fourth string describes actual authentication type; empty result terminates list |
 | `0x07` Network state | Standard optional RPC: flags 2=Wi-Fi/offline, 3=Wi-Fi/online; online URL follows |
-| `0x80` KeyValet current network | Read-only vendor query, no data: two strings, connection state and actual current SSID |
+| `0x80` KeyValet current network | Read-only, no data: five strings, NETWORK-USB-V1, full UID, state, actual SSID, assigned IPv4 |
 
 The returned URL, when TLS is commissioned and ready, is the implemented
 `https://COMMISSIONED-HOSTNAME/api/v1/status` resource, not a
 new hosted setup page. Standard Improv does not expose the current SSID, and the
 M11C HTTPS status additionally reports SSID. CONTROL still uses the narrowly
 scoped USB `0x80` extension before TLS commissioning, not a URL slot or remembered selection. Its
-result always contains exactly two strings: `connected`, `disconnected`,
-`unconfigured`, `provisioning` or `unavailable`, followed by the SSID only when
-connected (otherwise an empty string). It reads the existing locked network
-snapshot, whose SSID is established after matching AP/DHCP validation and cleared
-on disconnect. Saved-network reconnection after reboot uses that same path.
-No password, stored candidate, additional state cache or mutation is exposed.
+result is now exactly `["NETWORK-USB-V1", full_uid, state, ssid, ipv4]`.
+States are `connected`, `connected_no_ipv4`, `connecting`, `disconnected`,
+`unconfigured`, `provisioning` and `unavailable`. Only `connected` carries an
+assigned IPv4; otherwise that string is empty. SSID is supplied only while
+actually associated, including when waiting for IPv4. The getter checks the live
+station interface, not just its cached lease; event generations invalidate
+accepted addresses before queued disconnect/reassociation/IP-loss work runs.
+The old two-string response is not supported. No password, saved candidate or
+persistent mutation is exposed. See the exact current
+[M6 USB network contract](M6_USB_NETWORK_STATUS.md) for validation and polling.
 Standard RPCs `0x01`–`0x04` and `0x07` retain their original wire behavior.
 The `0x80` ID is KeyValet-specific, not assigned by the Improv standard.
 Standard Improv hostname/device-name mutation RPCs are not implemented and return

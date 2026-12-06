@@ -98,7 +98,7 @@ def integration():
                     elif number == 7:
                         reply = rpc_result(7, ["3", "http://192.168.1.27/api/v1/status"])
                     elif number == protocol.KEYVALET_CURRENT_NETWORK_RPC:
-                        reply = rpc_result(number, ["connected", "example-network"])
+                        reply = rpc_result(number, ["NETWORK-USB-V1","keyvalet-000102030405","connected", "example-network","192.168.1.27"])
                     elif number == protocol.KEYVALET_STAGE_ENROLLMENT_KEY_RPC:
                         assert packet[12:142] == PUBLIC_KEY.encode()
                         reply = rpc_result(number, ["STAGED", FINGERPRINT, "300"])
@@ -139,7 +139,7 @@ def integration():
             assert any(e.get("values", [None])[0] == "KeyValet" for e in identity if e["event"] == "result")
             assert kv_test.improv_request(ipc, 7)[0]["values"] == ["3", "http://192.168.1.27/api/v1/status"]
             # A fresh client has no remembered SSID; the device supplies it.
-            assert kv_test.improv_request(ipc, protocol.KEYVALET_CURRENT_NETWORK_RPC)[0]["values"] == ["connected", "example-network"]
+            assert kv_test.improv_request(ipc, protocol.KEYVALET_CURRENT_NETWORK_RPC)[0]["values"] == ["NETWORK-USB-V1","keyvalet-000102030405","connected", "example-network","192.168.1.27"]
             assert kv_test.improv_request(ipc, 129, public_key=PUBLIC_KEY)[0]["values"] == ["STAGED", FINGERPRINT, "300"]
             rows = kv_test.improv_request(ipc, 4)
             assert rows[-1]["values"] == [] and rows[0]["values"][0] == "nearby"
@@ -179,16 +179,20 @@ def control_checks():
             else:
                 assert accepted and "Not enrolled yet" in output.getvalue()
             request_mock.assert_called_once_with("unused", 129, public_key=PUBLIC_KEY)
+    provisioned=False
     def request(path, number, **credentials):
+        nonlocal provisioned
         if number == 3:
             return [{"event": "result", "values": ["KeyValet", "test", "ESP32-C6", "keyvalet-test"]}]
         if number == protocol.KEYVALET_CURRENT_NETWORK_RPC:
-            return [{"event": "result", "command": number, "values": ["unconfigured", ""]}]
+            values=["NETWORK-USB-V1","keyvalet-000102030405","connected" if provisioned else "unconfigured","hidden" if provisioned else "","192.168.1.42" if provisioned else ""]
+            return [{"event": "result", "command": number, "values": values}]
         if number == 4:
             return [{"event": "result", "values": ["nearby", "-40", "YES", "WPA2-Personal"]}]
         assert credentials == {"ssid": "hidden", "password": "private-password"}
+        provisioned=True
         return [{"event": "state", "value": 4}, {"event": "result", "command": 1,
-                "values": ["http://192.168.1.42/api/v1/status"]}]
+                "values": []}]  # Fresh M6 has no TLS URL yet; IPv4 comes from 0x80.
     output = io.StringIO()
     with patch.object(kv_test, "improv_request", side_effect=request), \
          patch("builtins.input", side_effect=["M", "hidden"]), \
@@ -197,14 +201,21 @@ def control_checks():
          contextlib.redirect_stdout(output):
         kv_test.wifi_setup("unused")
     assert "IP=192.168.1.42" in output.getvalue() and "private-password" not in output.getvalue()
+    try:
+        protocol.network_status(["NETWORK-USB-V1","keyvalet-000102030405","connected","example","192.168.1.42"],"keyvalet-000102030406")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('Full UID mismatch accepted')
 
     # Each invocation is an independent session, including after simulated reboot.
     for state, ssid in (("connected", "example-network"), ("disconnected", ""),
                         ("unconfigured", ""), ("provisioning", ""), ("unavailable", ""),
-                        ("connected", "After reboot"), ("connected", "Réseau")):
+                        ("connected", "After reboot"), ("connected", "Réseau"),
+                        ("connecting", ""),("connected_no_ipv4","Waiting")):
         def current_request(path, number, **credentials):
             if number == protocol.KEYVALET_CURRENT_NETWORK_RPC:
-                return [{"event": "result", "command": number, "values": [state, ssid]}]
+                return [{"event": "result", "command": number, "values": ["NETWORK-USB-V1","keyvalet-000102030405",state, ssid,"192.168.1.27" if state=="connected" else ""]}]
             return request(path, number, **credentials)
         output = io.StringIO()
         with patch.object(kv_test, "improv_request", side_effect=current_request), \
@@ -215,7 +226,10 @@ def control_checks():
         assert "http://" not in rendered and "private-password" not in rendered
 
     for values in (["connected", ""], ["disconnected", "stale"], ["connected"],
-                   ["unknown", ""], []):
+                   ["unknown", ""], [],
+                   ["NETWORK-USB-V1","keyvalet-000102030405","connected","example","0.0.0.0"],
+                   ["NETWORK-USB-V1","keyvalet-000102030405","disconnected","","192.168.1.27"],
+                   ["NETWORK-USB-V1","keyvalet-030405","connected","example","192.168.1.27"]):
         def invalid_request(path, number, **credentials):
             if number == protocol.KEYVALET_CURRENT_NETWORK_RPC:
                 return [{"event": "result", "command": number, "values": values}]

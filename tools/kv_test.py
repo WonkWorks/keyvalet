@@ -22,10 +22,9 @@ import time
 import tty
 import warnings
 from pathlib import Path
-from urllib.parse import urlsplit
 
 from improv_serial import (Decoder, KEYVALET_CURRENT_NETWORK_RPC,
-                           KEYVALET_STAGE_ENROLLMENT_KEY_RPC, command as improv_command)
+                           KEYVALET_STAGE_ENROLLMENT_KEY_RPC, command as improv_command, network_status)
 
 
 COMMANDS = {
@@ -463,11 +462,12 @@ def wifi_setup(socket_path: str) -> None:
     print(f"{identity[3]} — {identity[0]} {identity[1]}")
     network = next((e["values"] for e in improv_request(socket_path, KEYVALET_CURRENT_NETWORK_RPC)
                     if e.get("event") == "result" and e.get("command") == KEYVALET_CURRENT_NETWORK_RPC), [])
-    if len(network) != 2 or network[0] not in (
-            "connected", "unconfigured", "disconnected", "provisioning", "unavailable") or (
-            bool(network[1]) != (network[0] == "connected")):
+    try:
+        network = network_status(network)
+    except ValueError:
         raise RuntimeError("Device returned invalid current-network information")
-    print("Current network: " + (network[1] if network[0] == "connected" else network[0]))
+    print("Current network: " + (network['ssid'] or network['state']))
+    if network['ipv4']: print("Assigned IPv4: " + network['ipv4'])
     print("Scanning nearby 2.4 GHz networks…")
     rows = [e["values"] for e in improv_request(socket_path, 4)
             if e.get("event") == "result" and e["values"]]
@@ -496,10 +496,15 @@ def wifi_setup(socket_path: str) -> None:
         events = improv_request(socket_path, 1, ssid=ssid, password=password)
     finally:
         del password
-    result = next((e["values"] for e in events if e.get("event") == "result" and e.get("command") == 1), [])
-    if not result or not result[0] or not any(e.get("event") == "state" and e.get("value") == 4 for e in events):
+    if not any(e.get('event')=='result' and e.get('command')==1 for e in events) or not any(e.get("event") == "state" and e.get("value") == 4 for e in events):
         raise RuntimeError("Device did not confirm durable provisioning success")
-    print(f"Wi-Fi saved successfully: SSID={ssid}; IP={urlsplit(result[0]).hostname}")
+    current = next((e['values'] for e in improv_request(socket_path,KEYVALET_CURRENT_NETWORK_RPC)
+                    if e.get('event')=='result' and e.get('command')==KEYVALET_CURRENT_NETWORK_RPC),[])
+    try: current=network_status(current,network['uid'])
+    except ValueError: raise RuntimeError('Current network identity/address invalid; inspect before continuing')
+    if current['state']!='connected' or current['ssid']!=ssid:
+        raise RuntimeError('Provisioning completed but current assigned IPv4 is unavailable; inspect status')
+    print(f"Wi-Fi saved successfully: SSID={ssid}; IP={current['ipv4']}")
 
 
 def parse_args() -> argparse.Namespace:

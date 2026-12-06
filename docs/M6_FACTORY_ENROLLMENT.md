@@ -98,7 +98,9 @@ must not be compared to the SDK app digest used by other status formats.
 ## Commissioning order
 
 1. Connect: virgin check, program/read back, reset, verify fresh startup above.
-2. Network: use existing Improv Wi-Fi configuration and current-network query.
+2. Network: use existing Improv Wi-Fi configuration and the
+   [NETWORK-USB-V1 current-network query](M6_USB_NETWORK_STATUS.md) to obtain the
+   full assigned IPv4 automatically, without ordinary manual address entry.
 3. Security: use existing TLS USB RPC 0x82 to prepare commissioned hostname and
    exact HTTPS Origin with `rotate_key:false`; connected RF is required. Export
    candidate CSR/public key only. Approve issuance through the existing backend,
@@ -202,9 +204,10 @@ undecided. No decommission/re-pair/reset implementation is added here.
 
 ## Release and TowneCore handoff
 
-Candidate release ID: `keyvalet-v0.6.0-dev-factory1`. Asset base, when separately
+Candidate release ID: `keyvalet-v0.6.0-dev-factory2`, superseding the preserved,
+unpublished factory1 candidate. Asset base, when separately
 approved and actually published:
-`https://github.com/WonkWorks/keyvalet/releases/download/keyvalet-v0.6.0-dev-factory1/`
+`https://github.com/WonkWorks/keyvalet/releases/download/keyvalet-v0.6.0-dev-factory2/`
 No such publication is performed or implied. Never use `latest`.
 
 Eleven assets: release.json, manifest.factory.json, bootloader-m6-rollback.bin,
@@ -220,8 +223,8 @@ Generate candidates from a clean reviewed source with the pinned IDF environment
 
 ```sh
 python tools/qualify_factory.py --source "$PWD" \
-  --output "$PWD/build-m6-factory-candidate" \
-  --release-id keyvalet-v0.6.0-dev-factory1
+  --output "$PWD/build-m6-factory-ipv4-candidate" \
+  --release-id keyvalet-v0.6.0-dev-factory2
 ```
 
 Output is new-only; package-a/package-b, qualification.json and four build logs

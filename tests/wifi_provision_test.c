@@ -15,6 +15,7 @@ const char WIFI_EVENT[] = "wifi", IP_EVENT[] = "ip";
 static message_t queued[16];
 static unsigned queue_head, queue_count, starts, stops, connects, scans, writes, commits;
 static bool radio_on, ap_connected, gate, saved_present, fail_before, fail_after;
+static bool interface_down;
 static uint8_t durable[112], pending[112];
 static wifi_config_t radio_config;
 static wifi_ap_record_t access_points[32];
@@ -44,6 +45,7 @@ esp_err_t esp_netif_init(void) {return ESP_OK;}
 void *esp_netif_create_default_wifi_sta(void) {return &radio_on;}
 esp_err_t esp_netif_get_ip_info(esp_netif_t *netif,esp_netif_ip_info_t *info)
 {(void)netif;*info=current_ip;return ESP_OK;}
+bool esp_netif_is_netif_up(esp_netif_t *netif) {(void)netif;return radio_on&&ap_connected&&!interface_down;}
 esp_err_t esp_event_loop_create_default(void) {return ESP_OK;}
 esp_err_t esp_event_handler_register(esp_event_base_t base,int32_t id,
     void (*handler)(void *,esp_event_base_t,int32_t,void *),void *arg)
@@ -119,7 +121,7 @@ static void configure(const char *ssid,const char *password)
     assert(keyvalet_network_configure(&credentials)==ESP_OK);pump();
 }
 static void ip(void)
-{ap_connected=true;current_ip.ip.addr=0x2a01a8c0;ip_event_got_ip_t event={.ip_info.ip.addr=0x2a01a8c0};network_event_handler(NULL,IP_EVENT,IP_EVENT_STA_GOT_IP,&event);pump();}
+{ap_connected=true;if(!atomic_load(&s_association_reported))network_event_handler(NULL,WIFI_EVENT,WIFI_EVENT_STA_CONNECTED,NULL);current_ip.ip.addr=0x2a01a8c0;ip_event_got_ip_t event={.esp_netif=s_netif,.ip_info.ip.addr=0x2a01a8c0};network_event_handler(NULL,IP_EVENT,IP_EVENT_STA_GOT_IP,&event);pump();}
 static void establish(void) {configure("old-network","old-password");ip();assert(successes==1 && commits==1);}
 static void unconfigured(void)
 {
@@ -253,11 +255,48 @@ static void corrupt_boot_and_event_loss(void)
     assert(last_result==KEYVALET_NETWORK_UNAVAILABLE && commits==1 && !s_busy);
     assert(!strcmp(s_saved.ssid,"replacement"));
 }
+static void current_ipv4_reporting(void)
+{
+    boot();keyvalet_network_status_t snapshot;
+    assert(keyvalet_network_status_get(&snapshot)==ESP_OK&&!snapshot.connected&&!snapshot.associated&&!snapshot.connecting&&!snapshot.ip_address[0]);
+    configure("address-test","secret-password");
+    assert(keyvalet_network_status_get(&snapshot)==ESP_OK&&snapshot.connecting&&snapshot.provisioning&&!snapshot.ip_address[0]);
+    ap_connected=true;network_event_handler(NULL,WIFI_EVENT,WIFI_EVENT_STA_CONNECTED,NULL);pump();
+    assert(keyvalet_network_status_get(&snapshot)==ESP_OK&&snapshot.associated&&!snapshot.connected&&!snapshot.ip_address[0]&&!strcmp(snapshot.ssid,"address-test"));
+    ip();assert(keyvalet_network_status_get(&snapshot)==ESP_OK&&snapshot.connected&&!strcmp(snapshot.ip_address,"192.168.1.42"));
+    keyvalet_network_status_t before=s_status;unsigned before_writes=writes,before_commits=commits,before_notifications=notifications;
+    for(unsigned i=0;i<10;i++)assert(keyvalet_network_status_get(&snapshot)==ESP_OK);
+    assert(!memcmp(&before,&s_status,sizeof(before))&&writes==before_writes&&commits==before_commits&&notifications==before_notifications);
+    current_ip.ip.addr=0x281e140a; /* Actual new lease, 10.20.30.40, before queued GOT_IP. */
+    assert(keyvalet_network_status_get(&snapshot)==ESP_OK&&snapshot.connected&&!strcmp(snapshot.ip_address,"10.20.30.40"));
+    current_ip.ip.addr=0;assert(keyvalet_network_status_get(&snapshot)==ESP_OK&&snapshot.associated&&!snapshot.connected&&!snapshot.ip_address[0]);current_ip.ip.addr=0x281e140a;
+    uint8_t octet;assert(keyvalet_network_last_ipv4_octet(&octet)==ESP_OK&&octet==40);
+    interface_down=true;assert(keyvalet_network_status_get(&snapshot)==ESP_OK&&!snapshot.connected&&!snapshot.ip_address[0]);interface_down=false;
+    ip_event_got_ip_t event={.esp_netif=s_netif,.ip_info.ip=current_ip.ip};
+    network_event_handler(NULL,IP_EVENT,IP_EVENT_STA_GOT_IP,&event);
+    network_event_handler(NULL,IP_EVENT,IP_EVENT_STA_LOST_IP,NULL);
+    assert(keyvalet_network_status_get(&snapshot)==ESP_OK&&!snapshot.connected&&snapshot.associated&&!snapshot.ip_address[0]);
+    pump();assert(!s_status.connected); /* Old queued GOT_IP cannot restore a lost lease. */
+    event.esp_netif=NULL;network_event_handler(NULL,IP_EVENT,IP_EVENT_STA_GOT_IP,&event);assert(!queue_count);
+    event.esp_netif=s_netif;network_event_handler(NULL,IP_EVENT,IP_EVENT_STA_GOT_IP,&event);pump();
+    assert(keyvalet_network_status_get(&snapshot)==ESP_OK&&snapshot.connected&&!strcmp(snapshot.ip_address,"10.20.30.40"));
+    ap_connected=false;network_event_handler(NULL,WIFI_EVENT,WIFI_EVENT_STA_DISCONNECTED,NULL);
+    assert(keyvalet_network_status_get(&snapshot)==ESP_OK&&!snapshot.connected&&!snapshot.ip_address[0]&&!snapshot.ssid[0]);pump();
+    simulated_ms+=1000;pump();ap_connected=true;network_event_handler(NULL,WIFI_EVENT,WIFI_EVENT_STA_CONNECTED,NULL);
+    /* Simulate SDK cached old IP at reassociation: do not expose it. */
+    assert(keyvalet_network_status_get(&snapshot)==ESP_OK&&snapshot.associated&&!snapshot.connected&&!snapshot.ip_address[0]);pump();
+    ip();assert(keyvalet_network_status_get(&snapshot)==ESP_OK&&snapshot.connected&&!strcmp(snapshot.ip_address,"192.168.1.42"));
+    keyvalet_wifi_credentials_t next={.ssid="different-network",.password="another-secret"};
+    assert(keyvalet_network_configure(&next)==ESP_OK);
+    assert(keyvalet_network_status_get(&snapshot)==ESP_OK&&!snapshot.connected&&!snapshot.ip_address[0]);pump();
+    ip();assert(keyvalet_network_status_get(&snapshot)==ESP_OK&&snapshot.connected&&!strcmp(snapshot.ssid,"different-network"));
+    assert(commits==2); /* Queries, reassignment and reconnect never rewrite credentials. */
+}
 int main(void)
 {
     void (*cases[])(void)={unconfigured,success_and_reconnect,failures_preserve,persistence_errors,
         ambiguous_commit,scan_and_bounds,stale_events_and_corruption,
-        saved_boot_and_usb_disconnect,corrupt_boot_and_event_loss};
+        saved_boot_and_usb_disconnect,corrupt_boot_and_event_loss,current_ipv4_reporting};
     for(size_t i=0;i<sizeof(cases)/sizeof(cases[0]);++i){
         pid_t child=fork();assert(child>=0);if(!child){cases[i]();_exit(0);}
         int status;assert(waitpid(child,&status,0)==child);if(!WIFEXITED(status)||WEXITSTATUS(status))fprintf(stderr,"Wi-Fi case %zu failed\n",i);

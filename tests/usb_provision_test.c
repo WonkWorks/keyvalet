@@ -39,6 +39,7 @@ int xTaskCreate(void (*task)(void *),const char *name,unsigned stack,void *arg,u
 esp_err_t keyvalet_network_status_get(keyvalet_network_status_t *output)
 {*output=status;return ESP_OK;}
 const char *keyvalet_network_device_id(void) {return "keyvalet-030405";}
+esp_err_t esp_read_mac(uint8_t *mac,int kind) {(void)kind;const uint8_t value[]={0,1,2,3,4,5};memcpy(mac,value,6);return ESP_OK;}
 void keyvalet_tls_status_get(keyvalet_tls_status_t *tls)
 {memset(tls,0,sizeof(*tls));tls->ready=true;strcpy(tls->hostname,"kv-test.devices.example.com");}
 bool keyvalet_tls_usb_handle(const uint8_t *body,size_t length,keyvalet_tls_usb_reply_t reply)
@@ -90,12 +91,14 @@ static void current_network_checks(FILE *capture)
         {.available=true,.configured=true,.connected=true,.ssid="after-reboot",.ip_address="192.168.1.28"},
         {.available=true,.configured=true,.connected=true,.ssid="12345678901234567890123456789012",.ip_address="192.168.1.29"},
         {.available=true,.configured=true,.connected=true,.ssid="R\xc3\xa9seau",.ip_address="192.168.1.30"},
+        {.available=true,.configured=true,.connecting=true},
+        {.available=true,.configured=true,.associated=true,.ssid="waiting-dhcp"},
     };
-    const char *states[]={"connected","disconnected","unconfigured","provisioning","unavailable","connected","connected","connected"};
+    const char *states[]={"connected","disconnected","unconfigured","provisioning","unavailable","connected","connected","connected","connecting","connected_no_ipv4"};
     for(size_t i=0;i<sizeof(cases)/sizeof(cases[0]);++i){
         status=cases[i];
-        const char *strings[]={states[i],status.connected?status.ssid:""};
-        uint8_t frame[265];const size_t size=keyvalet_improv_result(frame,KEYVALET_CURRENT_NETWORK_RPC,strings,2);
+        const char *strings[]={"NETWORK-USB-V1","keyvalet-000102030405",states[i],(status.connected||status.associated)?status.ssid:"",status.connected?status.ip_address:""};
+        uint8_t frame[265];const size_t size=keyvalet_improv_result(frame,KEYVALET_CURRENT_NETWORK_RPC,strings,5);
         const off_t start=lseek(fileno(capture),0,SEEK_CUR);
         uint8_t query[]={KEYVALET_CURRENT_NETWORK_RPC,0},request[265];
         keyvalet_improv_frame(request,3,query,sizeof(query));handle_improv(request);
@@ -105,6 +108,7 @@ static void current_network_checks(FILE *capture)
         assert(pread(fileno(capture),actual,size,start+12)==(ssize_t)size && !memcmp(actual,frame,size));
     }
     /* Standard RPC 7 remains flags plus URL, never SSID. */
+    status=cases[7];
     const char *values[]={"3","https://kv-test.devices.example.com/api/v1/status"};
     uint8_t expected[265],actual[265],query[]={7,0},request[265];
     const size_t size=keyvalet_improv_result(expected,7,values,2);

@@ -26,9 +26,10 @@
 /* One worker owns Wi-Fi operations. STOP is an event-order barrier before
  * changing configuration: queued old DHCP events cannot accept a candidate. */
 typedef enum { REQUEST_CONFIGURE, REQUEST_SCAN, STA_START, STA_STOP,
-               STA_DISCONNECTED, GOT_IP, SCAN_DONE } message_type_t;
+               STA_DISCONNECTED, STA_ASSOCIATED, LOST_IP, GOT_IP, SCAN_DONE } message_type_t;
 typedef struct {
     message_type_t type;
+    unsigned address_generation;
     union { keyvalet_wifi_credentials_t credentials; esp_ip4_addr_t ip; bool scan_ok; } data;
 } message_t;
 typedef enum { NORMAL, STOPPING, CANDIDATE, SCANNING, RADIO_FAULT } phase_t;
@@ -40,7 +41,12 @@ static QueueHandle_t s_queue;
 static esp_netif_t *s_netif;
 static keyvalet_network_status_t s_status;
 static keyvalet_wifi_credentials_t s_saved, s_candidate;
-static bool s_have_saved, s_busy, s_connecting, s_scan_started;
+static bool s_have_saved, s_busy, s_scan_started;
+static atomic_bool s_connecting;
+static atomic_bool s_association_reported;
+/* Events invalidate acceptance before queued work runs. A cached SDK lease
+ * must never survive disconnect/reassociation, even to the same SSID. */
+static atomic_uint s_address_generation, s_accepted_generation;
 static phase_t s_phase;
 static after_stop_t s_after_stop;
 static int64_t s_deadline, s_reconnect_at, s_next_rssi;
@@ -93,6 +99,7 @@ static void apply_after_stop(void);
 
 static bool switch_radio(after_stop_t next)
 {
+    atomic_fetch_add(&s_address_generation, 1);
     s_phase = STOPPING; s_after_stop = next;
     s_deadline = now_ms() + STOP_TIMEOUT_MS;
     s_connecting = false; s_reconnect_at = 0;
@@ -222,15 +229,16 @@ static void scan_results(void)
     scan_finished(KEYVALET_NETWORK_OK);
 }
 
-static void connected(const esp_ip4_addr_t *ip)
+static void connected(const esp_ip4_addr_t *ip, unsigned generation)
 {
+    if (generation != atomic_load(&s_address_generation)) return;
     if (s_phase == STOPPING || s_phase == RADIO_FAULT) return;
     if (s_phase == CANDIDATE && now_ms() >= s_deadline) {
         candidate_failed(KEYVALET_NETWORK_TIMEOUT); return;
     }
     wifi_ap_record_t ap;
     esp_netif_ip_info_t current;
-    if (esp_wifi_sta_get_ap_info(&ap) != ESP_OK || ip->addr == 0 ||
+    if (esp_wifi_sta_get_ap_info(&ap) != ESP_OK || ip->addr == 0 || !esp_netif_is_netif_up(s_netif) ||
         esp_netif_get_ip_info(s_netif, &current) != ESP_OK || current.ip.addr != ip->addr) return;
     const keyvalet_wifi_credentials_t *expected = s_phase == CANDIDATE ? &s_candidate : &s_saved;
     if (memcmp(ap.ssid, expected->ssid, strlen(expected->ssid)) ||
@@ -258,6 +266,7 @@ static void connected(const esp_ip4_addr_t *ip)
     snprintf(s_status.ip_address, sizeof(s_status.ip_address), IPSTR, IP2STR(ip));
     snprintf(s_status.ssid, sizeof(s_status.ssid), "%s", s_saved.ssid);
     s_status.rssi = ap.rssi; s_status.rssi_valid = true;
+    atomic_store(&s_accepted_generation, generation);
     xSemaphoreGive(s_lock);
     s_connecting = false; s_reconnect_at = 0; s_backoff_ms = 1000;
     if (changed && s_connection_callback) s_connection_callback(true, s_connection_context);
@@ -289,9 +298,13 @@ static void handle_message(message_t *message)
         if (s_phase == CANDIDATE) candidate_failed(KEYVALET_NETWORK_CONNECT_FAILED);
         else if (s_phase == NORMAL) schedule_reconnect();
         break;
+    case STA_ASSOCIATED:
+    case LOST_IP:
+        disconnected(); /* Association without an accepted address is not online. */
+        break;
     case GOT_IP: {
         const bool candidate = s_phase == CANDIDATE;
-        connected(&message->data.ip);
+        connected(&message->data.ip, message->address_generation);
         if (candidate && s_phase == NORMAL && s_status.connected) {
             provision_event(KEYVALET_NETWORK_PROVISION_RESULT, KEYVALET_NETWORK_OK, NULL);
             release_request();
@@ -359,16 +372,27 @@ static void network_event_handler(void *argument, esp_event_base_t base, int32_t
 {
     (void)argument;
     message_t message = {0};
+    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED) atomic_store(&s_association_reported, true);
+    if (base == WIFI_EVENT && (id == WIFI_EVENT_STA_DISCONNECTED || id == WIFI_EVENT_STA_STOP)) atomic_store(&s_association_reported, false);
+    if ((base == WIFI_EVENT && (id == WIFI_EVENT_STA_CONNECTED || id == WIFI_EVENT_STA_DISCONNECTED || id == WIFI_EVENT_STA_STOP)) ||
+        (base == IP_EVENT && id == IP_EVENT_STA_LOST_IP)) atomic_fetch_add(&s_address_generation, 1);
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) message.type = STA_START;
     else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_STOP) message.type = STA_STOP;
     else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) message.type = STA_DISCONNECTED;
+    else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED) message.type = STA_ASSOCIATED;
+    else if (base == IP_EVENT && id == IP_EVENT_STA_LOST_IP) message.type = LOST_IP;
     else if (base == WIFI_EVENT && id == WIFI_EVENT_SCAN_DONE) {
         message.type = SCAN_DONE;
         message.data.scan_ok = data && ((wifi_event_sta_scan_done_t *)data)->status == 0;
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+        if (!data || ((ip_event_got_ip_t *)data)->esp_netif != s_netif) return;
         message.type = GOT_IP; message.data.ip = ((ip_event_got_ip_t *)data)->ip_info.ip;
+        message.address_generation = atomic_load(&s_address_generation);
     } else return;
-    if (xQueueSend(s_queue, &message, 0) != pdTRUE) atomic_store(&s_event_overflow, true);
+    if (xQueueSend(s_queue, &message, 0) != pdTRUE) {
+        atomic_fetch_add(&s_address_generation, 1);
+        atomic_store(&s_event_overflow, true);
+    }
 }
 
 esp_err_t keyvalet_network_manager_start(keyvalet_network_connection_callback_t callback, void *context)
@@ -393,7 +417,7 @@ esp_err_t keyvalet_network_manager_start(keyvalet_network_connection_callback_t 
     ESP_RETURN_ON_ERROR(esp_wifi_set_storage(WIFI_STORAGE_RAM), TAG, "Wi-Fi RAM storage failed");
     ESP_RETURN_ON_ERROR(esp_wifi_set_mode(WIFI_MODE_STA), TAG, "Wi-Fi station mode failed");
     ESP_RETURN_ON_ERROR(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, network_event_handler, NULL), TAG, "Wi-Fi events unavailable");
-    ESP_RETURN_ON_ERROR(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, network_event_handler, NULL), TAG, "IP events unavailable");
+    ESP_RETURN_ON_ERROR(esp_event_handler_register(IP_EVENT, ESP_EVENT_ANY_ID, network_event_handler, NULL), TAG, "IP events unavailable");
     if (keyvalet_time_sync_init() != ESP_OK) ESP_LOGW(TAG, "SNTP unavailable; local provisioning still available");
     s_status.available = true;
     if (xTaskCreate(network_task, "wifi_manager", 6144, NULL, 3, NULL) != pdPASS) {
@@ -407,7 +431,25 @@ esp_err_t keyvalet_network_status_get(keyvalet_network_status_t *status)
 {
     if (!status) return ESP_ERR_INVALID_ARG;
     if (!s_lock) return ESP_ERR_INVALID_STATE;
-    xSemaphoreTake(s_lock, portMAX_DELAY); *status = s_status; xSemaphoreGive(s_lock);
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    *status = s_status;
+    const unsigned generation = atomic_load(&s_address_generation);
+    wifi_ap_record_t ap = {0}; esp_netif_ip_info_t ip = {0};
+    status->connecting = atomic_load(&s_connecting);
+    status->associated = status->available && s_netif && atomic_load(&s_association_reported) && esp_wifi_sta_get_ap_info(&ap) == ESP_OK;
+    const bool accepted = status->associated && status->connected && !status->provisioning &&
+        generation == atomic_load(&s_accepted_generation) && !atomic_load(&s_event_overflow) &&
+        strnlen((const char *)ap.ssid, 32) == strlen(status->ssid) &&
+        !memcmp(ap.ssid, status->ssid, strlen(status->ssid)) && esp_netif_is_netif_up(s_netif) &&
+        esp_netif_get_ip_info(s_netif, &ip) == ESP_OK && ip.ip.addr != 0 &&
+        generation == atomic_load(&s_address_generation);
+    status->connected = accepted;
+    status->ip_address[0] = 0;
+    if (accepted) snprintf(status->ip_address, sizeof(status->ip_address), IPSTR, IP2STR(&ip.ip));
+    if (status->associated) {
+        memcpy(status->ssid, ap.ssid, 32); status->ssid[32] = 0;
+    } else { status->ssid[0] = 0; status->rssi_valid = false; }
+    xSemaphoreGive(s_lock);
     return ESP_OK;
 }
 
@@ -437,6 +479,7 @@ static esp_err_t submit(message_t *message)
     s_status.provisioning = message->type == REQUEST_CONFIGURE;
     s_status.scanning = message->type == REQUEST_SCAN;
     const bool sent = xQueueSend(s_queue, message, 0) == pdTRUE;
+    if (sent && message->type == REQUEST_CONFIGURE) atomic_fetch_add(&s_address_generation, 1);
     if (!sent) { s_busy = false; s_status.provisioning = false; s_status.scanning = false; }
     xSemaphoreGive(s_lock);
     return sent ? ESP_OK : ESP_ERR_NO_MEM;

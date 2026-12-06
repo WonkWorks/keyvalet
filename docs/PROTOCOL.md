@@ -412,11 +412,15 @@ These counters are instrumentation, not hardware attestation or capacity proof.
 Both variants expose the standard Improv Serial Wi-Fi provisioning protocol on
 native USB. It supports device info, state, scan, credentials and connection URL;
 the standard optional network-state query is also implemented. A read-only
-KeyValet RPC `0x80` returns `[connection_state, current_ssid]` from the live
-network snapshot; SSID is empty unless connected. This extension uses existing
-framing and does not change standard RPCs or reinterpret their URL fields.
-The protected USB `0x81` operation only stages a public enrollment candidate;
-WebSocket proof and the button window are still required to persist trust.
+KeyValet RPC `0x80` returns exactly
+`["NETWORK-USB-V1", full_uid, connection_state, current_ssid, assigned_ipv4]`.
+IPv4 is empty unless the live station interface has a current accepted address;
+SSID is empty unless actually associated. The exact states, identity checks and
+bounded polling are specified in [M6_USB_NETWORK_STATUS.md](M6_USB_NETWORK_STATUS.md).
+This extension uses existing framing and does not change standard RPCs or
+reinterpret their URL fields. The historical protected USB `0x81` public-key
+staging and legacy enrollment operations are denied in M6; use the separate
+USB FRESH ceremony documented in [M6_FACTORY_ENROLLMENT.md](M6_FACTORY_ENROLLMENT.md).
 This interface never exposes lock actuation, policy changes, journal mutation,
 password retrieval or firmware-installation commands. See
 [WIFI_PROVISIONING.md](WIFI_PROVISIONING.md) for framing, limits and recovery.

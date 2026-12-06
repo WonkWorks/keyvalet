@@ -12,6 +12,8 @@
 
 typedef struct {
     bool connected;
+    bool associated;
+    bool connecting;
     char ip_address[KEYVALET_IPV4_TEXT_MAX];
     bool rssi_valid;
     int8_t rssi;

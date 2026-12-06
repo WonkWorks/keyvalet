@@ -8,6 +8,7 @@
 #include "esp_app_desc.h"
 #include "esp_check.h"
 #include "esp_log.h"
+#include "esp_mac.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -30,6 +31,8 @@ static const keyvalet_hardware_profile_t *s_profile;
 /* KeyValet-only read query; standard Improv URL fields remain URLs. */
 #define KEYVALET_CURRENT_NETWORK_RPC 0x80
 #define KEYVALET_STAGE_ENROLLMENT_KEY_RPC 0x81
+const volatile uint8_t keyvalet_network_usb_capability[16] __attribute__((used)) =
+    {'K','V','M','6','N','E','T','1',1,0x80,1,0,0,0,0,0};
 
 static void send_bytes(const uint8_t *bytes, size_t length)
 {
@@ -190,11 +193,18 @@ static void handle_improv(const uint8_t *bytes)
         result(7, strings, status.connected && tls.ready && strlen(url) <= 240 ? 2 : 1); break;
     }
     case KEYVALET_CURRENT_NETWORK_RPC: {
-        const char *connection = current == 0 ? "unavailable" :
-            current == 3 ? "provisioning" : current == 4 ? "connected" :
-            status.configured ? "disconnected" : "unconfigured";
-        const char *strings[] = {connection, current == 4 ? status.ssid : ""};
-        result(command, strings, 2); break;
+        uint8_t mac[6]; char uid[22];
+        if (keyvalet_network_usb_capability[8] != 1 || esp_read_mac(mac, ESP_MAC_WIFI_STA) != ESP_OK) {
+            single_byte(2, 1); break;
+        }
+        snprintf(uid,sizeof(uid),"keyvalet-%02x%02x%02x%02x%02x%02x",mac[0],mac[1],mac[2],mac[3],mac[4],mac[5]);
+        const bool assigned = status.available && status.connected && status.ip_address[0];
+        const char *connection = !status.available ? "unavailable" : assigned ? "connected" :
+            status.associated ? "connected_no_ipv4" : status.provisioning ? "provisioning" :
+            status.connecting ? "connecting" : status.configured ? "disconnected" : "unconfigured";
+        const char *strings[] = {"NETWORK-USB-V1",uid,connection,
+            status.available&&(status.associated||assigned)?status.ssid:"", assigned?status.ip_address:""};
+        result(command, strings, 5); break;
     }
     default: single_byte(2, 2); break;
     }

@@ -1,10 +1,30 @@
 """Standard Improv Serial framing; no serial port or network is opened here."""
 import time
+import ipaddress
+import re
 
 HEADER = b"IMPROV"
 # Read-only KeyValet extension, not a standard Improv command.
 KEYVALET_CURRENT_NETWORK_RPC = 0x80
 KEYVALET_STAGE_ENROLLMENT_KEY_RPC = 0x81
+
+def network_status(values, expected_uid=None):
+    """Sole authoritative 0x80 response; USB evidence, not TLS authentication."""
+    if (not isinstance(values,list) or len(values)!=5 or values[0]!='NETWORK-USB-V1'
+            or not all(isinstance(value,str) for value in values)
+            or not re.fullmatch(r'keyvalet-[0-9a-f]{12}',values[1])
+            or (expected_uid is not None and values[1]!=expected_uid)):
+        raise ValueError('Invalid current-network identity/format')
+    _,uid,state,ssid,ipv4=values
+    if state not in ('connected','connected_no_ipv4','connecting','provisioning','disconnected','unconfigured','unavailable'):
+        raise ValueError('Invalid network state')
+    if state in ('connected','connected_no_ipv4'): text(ssid,32)
+    elif ssid: raise ValueError('Stale SSID')
+    if state=='connected':
+        address=ipaddress.IPv4Address(ipv4)
+        if str(address)!=ipv4 or address.is_unspecified: raise ValueError('Unassigned/noncanonical IPv4')
+    elif ipv4: raise ValueError('Stale IPv4')
+    return {'uid':uid,'state':state,'ssid':ssid,'ipv4':ipv4}
 
 
 def frame(packet_type: int, payload: bytes) -> bytes:
