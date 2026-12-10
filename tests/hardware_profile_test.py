@@ -93,7 +93,8 @@ def main() -> None:
         "keyvalet_journal_append"
     ) < unlock.index("keyvalet_device_unlock_commit")
     commit = section(controller, "esp_err_t keyvalet_device_unlock_commit", "void keyvalet_device_note")
-    assert "keyvalet_lock_pulse_reserved(s_profile, lock)" in commit
+    assert "keyvalet_lock_pulse_reserved_reference(s_profile, lock,reference)" in commit
+    assert commit.index("keyvalet_lock_pulse_reserved_reference") < commit.index("keyvalet_piezo_note_unlock")
 
     partitions = (ROOT / "partitions.csv").read_text()
     assert "journal,    data, 0x40,    0x510000, 0x280000" in partitions

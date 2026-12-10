@@ -10,22 +10,26 @@
 #include "freertos/semphr.h"
 #include "mbedtls/sha256.h"
 #include "sdkconfig.h"
+#include "hardware_io.h"
+#include "journal.h"
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 static atomic_uint s_arm_generation,s_confirm_generation,s_confirm_second;
 static atomic_uint s_bootstrap_generation,s_bootstrap_confirm,s_bootstrap_release_us;
 static atomic_uint s_bootstrap_arm_ms;
+static atomic_uint s_admin_arm_ms;
 bool keyvalet_admin_usb_physical_armed(void){return atomic_load(&s_arm_generation)!=0||atomic_load(&s_bootstrap_generation)!=0;}
 void keyvalet_admin_usb_button_release(uint32_t held){
     unsigned generation=atomic_load(&s_arm_generation);
     unsigned bootstrap=atomic_load(&s_bootstrap_generation);
     if(held>=10000){atomic_store(&s_confirm_generation,0);atomic_store(&s_bootstrap_confirm,0);return;}
-    if(generation&&held>=5000){atomic_store(&s_confirm_second,(unsigned)(esp_timer_get_time()/1000000));atomic_store(&s_confirm_generation,generation);}
     unsigned now_ms=(unsigned)(esp_timer_get_time()/1000);
+    if(generation&&held>=5000&&(int32_t)(now_ms-held-atomic_load(&s_admin_arm_ms))>=0){atomic_store(&s_confirm_second,(unsigned)(esp_timer_get_time()/1000000));atomic_store(&s_confirm_generation,generation);keyvalet_status_led_confirm(KV_LED_CONFIRM_SUCCESS,600);}
     if(bootstrap&&held>=5000&&(int32_t)(now_ms-held-atomic_load(&s_bootstrap_arm_ms))>=0){
         atomic_store(&s_bootstrap_release_us,(unsigned)esp_timer_get_time());
         atomic_store(&s_bootstrap_confirm,bootstrap);
+        keyvalet_status_led_confirm(KV_LED_CONFIRM_SUCCESS,600);
     }
 }
 bool keyvalet_admin_usb_bootstrap_arm(void){
@@ -33,15 +37,25 @@ bool keyvalet_admin_usb_bootstrap_arm(void){
     atomic_store(&s_bootstrap_confirm,0);
     atomic_store(&s_bootstrap_arm_ms,(unsigned)(esp_timer_get_time()/1000));
     atomic_store(&s_bootstrap_generation,1);
+    keyvalet_status_led_confirm(KV_LED_CONFIRM_WAITING,60000);
     return true;
 }
 bool keyvalet_admin_usb_bootstrap_consume(void){
     unsigned generation=atomic_exchange(&s_bootstrap_generation,0);
     unsigned confirmed=atomic_exchange(&s_bootstrap_confirm,0);
     unsigned now=(unsigned)esp_timer_get_time();
-    return generation&&confirmed==generation&&now-atomic_load(&s_bootstrap_release_us)<=15000000;
+    bool valid=generation&&confirmed==generation&&now-atomic_load(&s_bootstrap_release_us)<=15000000;
+    if(!valid)keyvalet_status_led_confirm(KV_LED_CONFIRM_NONE,0);
+    if(valid)keyvalet_journal_post(KEYVALET_EVENT_PHYSICAL_CONFIRMATION,0,1,0,0);
+    return valid;
 }
-void keyvalet_admin_usb_bootstrap_cancel(void){atomic_store(&s_bootstrap_generation,0);atomic_store(&s_bootstrap_confirm,0);}
+void keyvalet_admin_usb_bootstrap_cancel(void){
+    unsigned armed=atomic_exchange(&s_bootstrap_generation,0);
+    atomic_store(&s_bootstrap_confirm,0);
+    /* Cleanup after a consumed proof is not cancellation of physical success.
+     * Let its bounded pulses finish; never cancel another gate's indication. */
+    if(armed)keyvalet_status_led_confirm(KV_LED_CONFIRM_NONE,0);
+}
 #ifdef CONFIG_KEYVALET_RECOVERY_ONLY
 static SemaphoreHandle_t s_lock;
 static unsigned s_generation,s_intent;
@@ -49,7 +63,7 @@ static int64_t s_deadline;
 static char s_boot[33],s_session[33],s_request[2048],s_response[2048];
 static uint8_t s_hash[32];static size_t s_total,s_used;
 static uint8_t s_backend_nonce[32];
-static void clear(void){atomic_store(&s_arm_generation,0);atomic_store(&s_confirm_generation,0);memset(s_request,0,sizeof(s_request));memset(s_response,0,sizeof(s_response));s_total=s_used=s_intent=0;s_deadline=0;keyvalet_admin_service_disconnect(-83);}
+static void clear(void){atomic_store(&s_arm_generation,0);atomic_store(&s_confirm_generation,0);keyvalet_status_led_confirm(KV_LED_CONFIRM_NONE,0);memset(s_request,0,sizeof(s_request));memset(s_response,0,sizeof(s_response));s_total=s_used=s_intent=0;s_deadline=0;keyvalet_admin_service_disconnect(-83);}
 static void expire(void){if(s_deadline&&esp_timer_get_time()>=s_deadline)clear();}
 static bool operation_allowed(const cJSON *r){
     const char *type=keyvalet_protocol_string(r,"type");if(!type)return false;
@@ -64,6 +78,7 @@ static bool operation_allowed(const cJSON *r){
     const char *op=keyvalet_protocol_string(r,"operation");if(!op)return false;
     if(!strcmp(op,"VERIFY_STATE"))return true;
     if(s_intent==2)return !strcmp(op,"AUTHORITY_STAGE")||!strcmp(op,"AUTHORITY_COMMIT")||!strcmp(op,"AUTHORITY_ABORT");
+    if(s_intent==4)return !strcmp(op,"RELEASE_DEVICE");
     return s_intent==3&&!strcmp(op,"DEAUTHORIZE");
 }
 #endif
@@ -88,11 +103,13 @@ bool keyvalet_admin_usb_handle(const uint8_t *body,size_t length,keyvalet_tls_us
     if(!s_lock)s_lock=xSemaphoreCreateMutex();
     if(!s_lock)return false;
     xSemaphoreTake(s_lock,portMAX_DELAY);expire();bool ok=false;
-    if(body[0]==1&&length==56&&body[1]==1&&body[2]>=1&&body[2]<=3){
+    if(body[0]==1&&length==56&&body[1]==1&&body[2]>=1&&body[2]<=4){
         keyvalet_lifecycle_t lc;bool nonce=false;for(unsigned i=24;i<56;i++)nonce|=body[i]!=0;
         if(!nonce||memcmp(body+3,keyvalet_tls_device_uid(),21)||!keyvalet_readiness_service_boot(s_boot)||!keyvalet_security_lifecycle_get(&lc)||lc.state==KEYVALET_LC_DEAUTHORIZED||s_generation==UINT32_MAX)goto finish;
         clear();s_intent=body[2];memcpy(s_backend_nonce,body+24,32);s_generation++;uint8_t random[16];esp_fill_random(random,16);keyvalet_admin_hex(random,16,s_session);s_deadline=esp_timer_get_time()+60000000;
         atomic_store(&s_arm_generation,s_generation);
+        atomic_store(&s_admin_arm_ms,(unsigned)(esp_timer_get_time()/1000));
+        keyvalet_status_led_confirm(KV_LED_CONFIRM_WAITING,60000);
         /* The USB backend nonce is session intent, not replacement trust. */
         const char *items[]={"ARMED",s_boot,s_session,"60","FIVE_SECOND_RELEASE_BEFORE_TEN_REQUIRED"};reply(items,5);ok=true;goto finish;
     }

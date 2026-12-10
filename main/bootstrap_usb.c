@@ -270,6 +270,7 @@ bool keyvalet_bootstrap_usb_handle(const uint8_t *body,size_t length,
         }
         uint8_t intent=s_begin[1];
         bool applied=intent==1?apply_select():apply_adopt(body);
+        keyvalet_journal_post(KEYVALET_EVENT_LIFECYCLE_TRANSITION,0,intent==1?3:2,0,applied?1:2);
         clear();
         const char *items[]={applied?(intent==1?"TRIAL_SELECTED":"APPLIED_REBOOT_REQUIRED"):
                             "UNCERTAIN_STOP_AND_INSPECT"};

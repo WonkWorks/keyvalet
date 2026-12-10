@@ -11,6 +11,7 @@
 #include "nvs.h"
 #include "settings_schema.h"
 #include "sdkconfig.h"
+#include "release_device.h"
 
 #define SETTINGS_MAGIC 0x4b565354U
 #define SETTINGS_NAMESPACE "keyvalet"
@@ -42,6 +43,7 @@ bool keyvalet_settings_channels_approved(void) {
 }
 bool keyvalet_settings_operational_allowed(void)
 {
+    if(keyvalet_release_blocked())return false;
 #if defined(CONFIG_KEYVALET_FOUNDATION) || defined(CONFIG_KEYVALET_RECOVERY_ONLY)
     return false; /* No channel defaults/enablement are approved in M6. */
 #else
@@ -126,6 +128,7 @@ esp_err_t keyvalet_settings_init(void)
     size_t size = 0;
     result = nvs_get_blob(s_nvs, SETTINGS_KEY, NULL, &size);
     if (result == ESP_ERR_NVS_NOT_FOUND) {
+        if(keyvalet_release_adopting()&&!keyvalet_release_settings(&s_settings))return ESP_ERR_INVALID_STATE;
         result = store_locked(&s_settings);
         if (result == ESP_OK) {
             s_storage_valid = true;

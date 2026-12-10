@@ -1,4 +1,5 @@
 #include "maintenance.h"
+#include "journal.h"
 #include "bootstrap.h"
 #include "admin_store.h"
 #include "build_identity.h"
@@ -42,6 +43,12 @@ static char *s_chain;
 static atomic_bool s_tls_pending;
 static bool s_tls_applied;
 static uint32_t s_error;
+static void maintenance_fact(unsigned action,const uint8_t *record,unsigned outcome)
+{
+    char id[33];keyvalet_admin_hex(record+24,16,id);
+    keyvalet_journal_post(KEYVALET_EVENT_MAINTENANCE_OUTCOME,0x100,action,
+        keyvalet_journal_operation(id),outcome);
+}
 /* One public-evidence workspace, always under s_lock. Keep nested TLS/OTA calls
  * off the fixed HTTPS stack; no private credential material enters this area. */
 static uint8_t s_public_view[1024];
@@ -94,9 +101,10 @@ static bool identity(const uint8_t expected[32]){
 }
 static void expire(void){
     if(s_live==1&&(!recovery()||!keyvalet_bootstrap_local_health_confirmed())){
+        maintenance_fact(KV_ADMIN_FW_STAGE,s_fw,2);
         s_error=ESP_ERR_INVALID_STATE;close_transfer();return;
     }
-    int64_t now;if(s_live&&(esp_timer_get_time()>=s_deadline||!keyvalet_time_get_utc(&now)||now>=(int64_t)keyvalet_admin_le((s_live==1?s_fw:s_tls)+72,8)||!identity(s_live_lifecycle))){s_error=ESP_ERR_TIMEOUT;close_transfer();}
+    int64_t now;if(s_live&&(esp_timer_get_time()>=s_deadline||!keyvalet_time_get_utc(&now)||now>=(int64_t)keyvalet_admin_le((s_live==1?s_fw:s_tls)+72,8)||!identity(s_live_lifecycle))){maintenance_fact(s_live==1?KV_ADMIN_FW_STAGE:KV_ADMIN_TLS_INSTALL,s_live==1?s_fw:s_tls,2);s_error=ESP_ERR_TIMEOUT;close_transfer();}
 }
 static bool image(const esp_partition_t *p,uint32_t expected_size,const uint8_t expected_hash[32],const uint8_t *manifest,bool is_recovery){
     if(!slot(p))return false;
@@ -275,7 +283,7 @@ esp_err_t keyvalet_maintenance_tls_restore(void){
     if(s_tls_pending&&s_tls_applied)e=keyvalet_tls_renew_restore(keyvalet_admin_le(s_tls+92,4),keyvalet_admin_le(s_tls+88,4));
     s_error=e==ESP_OK?ESP_FAIL:e;xSemaphoreGive(s_lock);return e;
 }
-void keyvalet_maintenance_tls_done(bool ok){if(!s_lock)return;xSemaphoreTake(s_lock,portMAX_DELAY);keyvalet_tls_public_status_t t;bool healthy=keyvalet_tls_public_status_get(&t)==ESP_OK&&t.available&&t.writable;s_tls_pending=false;s_tls_applied=false;s_inhibit=s_live||s_restart||!healthy;if(!ok)s_error=ESP_FAIL;xSemaphoreGive(s_lock);}
+void keyvalet_maintenance_tls_done(bool ok){if(!s_lock)return;xSemaphoreTake(s_lock,portMAX_DELAY);keyvalet_tls_public_status_t t;bool healthy=keyvalet_tls_public_status_get(&t)==ESP_OK&&t.available&&t.writable;s_tls_pending=false;s_tls_applied=false;s_inhibit=s_live||s_restart||!healthy;if(!ok)s_error=ESP_FAIL;maintenance_fact(KV_ADMIN_TLS_ACTIVATE,s_tls,ok&&healthy?1:2);xSemaphoreGive(s_lock);}
 
 /* Canonical public evidence block. No key blobs, SSID, raw journal or caller
  * supplied bytes. Fixed offsets are documented and independently host-decoded. */
@@ -357,11 +365,11 @@ int keyvalet_maintenance_transfer(const cJSON *r,const char *session,char *out,s
         if((uint64_t)offset+length>total){n=failure(out,size,request,"OFFSET_REJECTED");goto transfer_done;}
         if((uint32_t)offset==s_last_offset&&s_last_length==length&&s_offset){
             bool same=s_live==1?esp_partition_read(target(s_fw),offset,old,length)==ESP_OK&&!memcmp(bytes,old,length):!memcmp(bytes,s_chain+offset,length);
-            if(!same){s_error=ESP_ERR_INVALID_CRC;close_transfer();n=failure(out,size,request,"CONFLICTING_RETRANSMISSION");goto transfer_done;}
+            if(!same){maintenance_fact(s_live==1?KV_ADMIN_FW_STAGE:KV_ADMIN_TLS_INSTALL,record,2);s_error=ESP_ERR_INVALID_CRC;close_transfer();n=failure(out,size,request,"CONFLICTING_RETRANSMISSION");goto transfer_done;}
         }else{
             if((uint32_t)offset!=s_offset){n=failure(out,size,request,"OFFSET_REJECTED");goto transfer_done;}
             esp_err_t e=ESP_OK;if(s_live==1)e=esp_ota_write(s_ota,bytes,length);else memcpy(s_chain+offset,bytes,length);
-            if(e!=ESP_OK){s_error=e;close_transfer();n=failure(out,size,request,"WRITE_UNCERTAIN_RESTART_REQUIRED");goto transfer_done;}
+            if(e!=ESP_OK){maintenance_fact(s_live==1?KV_ADMIN_FW_STAGE:KV_ADMIN_TLS_INSTALL,record,3);s_error=e;close_transfer();n=failure(out,size,request,"WRITE_UNCERTAIN_RESTART_REQUIRED");goto transfer_done;}
             s_last_offset=offset;s_last_length=length;s_offset+=length;
         }
         n=snprintf(out,size,"{\"type\":\"admin_maintenance_result\",\"protocol_version\":1,\"request_id\":\"%s\",\"accepted\":true,\"code\":\"CHUNK_ACCEPTED\",\"offset\":%u}",request,(unsigned)s_offset);goto transfer_done;
@@ -373,6 +381,7 @@ int keyvalet_maintenance_transfer(const cJSON *r,const char *session,char *out,s
         if(kind==1){s_ota_open=false;e=esp_ota_end(s_ota);if(e==ESP_OK&&!image(target(record),total,record+88+188,record+88,false))e=ESP_ERR_INVALID_CRC;}
         else e=keyvalet_tls_renew_install(keyvalet_admin_le(record+88,4),keyvalet_admin_le(record+92,4),record+100,s_chain,total);
         if(e==ESP_OK){uint8_t complete[512];memcpy(complete,record,512);complete[6]=STAGED;if(!save(kind==1?"fw_v1":"tls_v1",complete))e=ESP_FAIL;else memcpy(record,complete,512);}
+        maintenance_fact(kind==1?KV_ADMIN_FW_STAGE:KV_ADMIN_TLS_INSTALL,record,e==ESP_OK?1:2);
         char nonce[65],operation[33];keyvalet_admin_hex(s_nonce,32,nonce);keyvalet_admin_hex(record+24,16,operation);close_transfer();
         if(e!=ESP_OK){s_error=e;n=failure(out,size,request,"VALIDATION_OR_PERSISTENCE_FAILED");goto transfer_done;}
         n=evidence(kind,request,nonce,operation,out,size);goto transfer_done;

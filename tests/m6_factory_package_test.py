@@ -38,6 +38,13 @@ class Factory(unittest.TestCase):
 #include <string.h>
 #include <stdio.h>
 #include <stdatomic.h>
+#include "journal_format.h"
+static unsigned maintenance_facts;
+static void keyvalet_journal_post(keyvalet_event_type_t type,uint16_t flags,uint32_t detail,uint64_t context,uint32_t value){
+    assert(type==KEYVALET_EVENT_MAINTENANCE_OUTCOME&&!flags&&!context);
+    assert((maintenance_facts==0&&detail==0&&value==2)||(maintenance_facts==1&&detail==1&&value==1));
+    ++maintenance_facts;
+}
 #define CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE 1
 #define ESP_LOGD(...) ((void)0)
 #define ESP_LOGI(...) ((void)0)
@@ -84,11 +91,11 @@ int main(int argc,char **argv){assert(argc==2);uint8_t initial[8192];FILE *file=
  disk[1].ota_state=ESP_OTA_IMG_NEW;assert(bootloader_utility_get_selected_boot_partition(&bs)==1);health.tls=true;
  assert(keyvalet_trial_confirm(&health)==ESP_OK&&s_local_health_confirmed&&disk[1].ota_state==ESP_OTA_IMG_VALID);
  assert(bootloader_utility_get_selected_boot_partition(&bs)==1);
- disk[1].crc^=1;assert(bootloader_utility_get_selected_boot_partition(&bs)==0);return 0;}
+ disk[1].crc^=1;assert(bootloader_utility_get_selected_boot_partition(&bs)==0);assert(maintenance_facts==2);return 0;}
 '''
         with tempfile.TemporaryDirectory() as temporary:
             source=Path(temporary)/'sdk.c';binary=Path(temporary)/'sdk';source.write_text(code)
-            subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror',str(source),'-o',str(binary)],check=True)
+            subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-I'+str(ROOT/'main'),str(source),'-o',str(binary)],check=True)
             data=Path(temporary)/'otadata.bin';data.write_bytes(factory.initial_otadata())
             subprocess.run([str(binary),str(data)],check=True)
 

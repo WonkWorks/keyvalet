@@ -24,7 +24,6 @@ const keyvalet_hardware_profile_t KEYVALET_V042_PROFILE = {
     .startup_tone_gap_ms = 25,
     .startup_tone_2_hz = 3400,
     .startup_tone_2_ms = 90,
-    .alarm_silence_ms = 180000,
     .button_restart_hold_ms = 10000,
     .button_pairing_hold_ms = 5000,
     .alarm_tone_hz = 2200,

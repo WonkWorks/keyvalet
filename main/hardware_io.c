@@ -1,10 +1,13 @@
 #include "hardware_io.h"
 
 #include <stdint.h>
+#include <stdatomic.h>
 
 #include "driver/gpio.h"
+#include "driver/ledc.h"
 #include "esp_check.h"
 #include "esp_timer.h"
+#include "journal.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -13,8 +16,14 @@
 
 static SemaphoreHandle_t s_output_lock;
 static bool s_led_on;
-static bool s_led_manual_override;
+static keyvalet_led_feedback_t s_led_feedback;
+static portMUX_TYPE s_led_feedback_lock = portMUX_INITIALIZER_UNLOCKED;
+static atomic_bool s_led_alarm;
+static bool s_led_underlying;
+static uint32_t s_led_diagnostic_until;
+static bool s_led_diagnostic_on;
 static esp_timer_handle_t s_solenoid_timer;
+static uint32_t s_pulse_reference;
 static bool s_safe_outputs_ready;
 static bool s_maintenance;
 static const keyvalet_hardware_profile_t *s_profile;
@@ -90,24 +99,37 @@ static esp_err_t force_solenoids_inactive_locked(
 {
     const esp_err_t result = preload_solenoids_inactive(profile);
     if (result != ESP_OK) {
+        unsigned scope=(s_arbiter.phase==KEYVALET_LOCK_PHASE_ACTIVE||s_arbiter.phase==KEYVALET_LOCK_PHASE_RESERVED)?s_arbiter.selected+1U:0;
+        keyvalet_journal_post(KEYVALET_EVENT_ACTUATOR_UNCERTAIN,0,scope,s_pulse_reference,2);
         s_safe_outputs_ready = false;
         keyvalet_lock_arbiter_fault(&s_arbiter);
     }
     return result;
 }
 
+/* GPIO4 has a single owner. All callers publish state; only this renderer
+ * touches PWM. No fades, timer callbacks, or lock held across an animation. */
+static esp_err_t render_led_locked(void)
+{
+    uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
+    bool base = (int32_t)(s_led_diagnostic_until - now) > 0 ?
+        s_led_diagnostic_on : s_led_underlying;
+    portENTER_CRITICAL(&s_led_feedback_lock);
+    uint8_t level = keyvalet_led_brightness(&s_led_feedback, now, atomic_load(&s_led_alarm), base);
+    portEXIT_CRITICAL(&s_led_feedback_lock);
+    esp_err_t result = ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_1, level);
+    if (result == ESP_OK) result = ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_1);
+    if (result == ESP_OK) s_led_on = level != 0;
+    return result;
+}
+
 esp_err_t keyvalet_status_led_set(const keyvalet_hardware_profile_t *profile, bool on)
 {
-    if (profile == NULL || s_output_lock == NULL) {
+    if (profile == NULL || profile != s_profile || s_output_lock == NULL)
         return ESP_ERR_INVALID_ARG;
-    }
-
     xSemaphoreTake(s_output_lock, portMAX_DELAY);
-    const esp_err_t result = gpio_set_level(
-        profile->status_led_gpio, output_level(profile->status_led_active_high, on));
-    if (result == ESP_OK) {
-        s_led_on = on;
-    }
+    s_led_underlying = on;
+    esp_err_t result = render_led_locked();
     xSemaphoreGive(s_output_lock);
     return result;
 }
@@ -115,21 +137,33 @@ esp_err_t keyvalet_status_led_set(const keyvalet_hardware_profile_t *profile, bo
 esp_err_t keyvalet_status_led_set_automatic(
     const keyvalet_hardware_profile_t *profile, bool on)
 {
-    if (profile == NULL || s_output_lock == NULL) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    xSemaphoreTake(s_output_lock, portMAX_DELAY);
-    if (s_led_manual_override) {
-        xSemaphoreGive(s_output_lock);
-        return ESP_ERR_INVALID_STATE;
-    }
-    const esp_err_t result = gpio_set_level(
-        profile->status_led_gpio, output_level(profile->status_led_active_high, on));
-    if (result == ESP_OK) {
-        s_led_on = on;
-    }
+    return keyvalet_status_led_set(profile, on);
+}
+
+void keyvalet_status_led_alarm(bool active)
+{
+    atomic_store(&s_led_alarm, active);
+    keyvalet_status_led_tick();
+}
+
+void keyvalet_status_led_tick(void)
+{
+    if (!s_output_lock) return;
+    if (xSemaphoreTake(s_output_lock, 0) != pdTRUE) return;
+    (void)render_led_locked();
     xSemaphoreGive(s_output_lock);
-    return result;
+}
+
+void keyvalet_status_led_confirm(keyvalet_led_confirmation_t state, uint32_t lifetime_ms)
+{
+    if (!s_output_lock) return;
+    uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
+    /* Publish only. Security/button callers never acquire the flash/output
+     * mutex or touch LEDC. The existing owner renders within its next tick. */
+    portENTER_CRITICAL(&s_led_feedback_lock);
+    keyvalet_led_confirmation(&s_led_feedback, state,
+        now, lifetime_ms);
+    portEXIT_CRITICAL(&s_led_feedback_lock);
 }
 
 esp_err_t keyvalet_status_led_toggle(const keyvalet_hardware_profile_t *profile, bool *is_on)
@@ -140,12 +174,11 @@ esp_err_t keyvalet_status_led_toggle(const keyvalet_hardware_profile_t *profile,
 
     xSemaphoreTake(s_output_lock, portMAX_DELAY);
     const bool next_state = !s_led_on;
-    s_led_manual_override = true;
-    const esp_err_t result = gpio_set_level(
-        profile->status_led_gpio, output_level(profile->status_led_active_high, next_state));
+    s_led_diagnostic_on = next_state;
+    s_led_diagnostic_until = (uint32_t)(esp_timer_get_time() / 1000) + 1000;
+    const esp_err_t result = render_led_locked();
     if (result == ESP_OK) {
-        s_led_on = next_state;
-        *is_on = next_state;
+        *is_on = s_led_on;
     }
     xSemaphoreGive(s_output_lock);
     return result;
@@ -181,10 +214,12 @@ static void solenoid_timer_callback(void *context)
     (void)context;
     xSemaphoreTake(s_output_lock, portMAX_DELAY);
     if (s_arbiter.phase == KEYVALET_LOCK_PHASE_ACTIVE) {
+        unsigned selected=s_arbiter.selected;
         if (force_solenoids_inactive_locked(s_profile) != ESP_OK) {
             xSemaphoreGive(s_output_lock);
             return;
         }
+        keyvalet_journal_post(KEYVALET_EVENT_ACTUATOR_COMPLETED,0,selected+1,s_pulse_reference,0);
         keyvalet_lock_arbiter_pulse_complete(&s_arbiter, s_profile->lock_recovery_ms);
         if (s_arbiter.phase == KEYVALET_LOCK_PHASE_RECOVERY &&
             s_profile->lock_recovery_ms > 0) {
@@ -195,6 +230,7 @@ static void solenoid_timer_callback(void *context)
                 s_recovery_deadline_us = 0;
                 keyvalet_lock_arbiter_fault(&s_arbiter);
                 s_safe_outputs_ready = false;
+                keyvalet_journal_post(KEYVALET_EVENT_ACTUATOR_FAILED,0,selected+1,s_pulse_reference,3);
             }
         }
     } else if (s_arbiter.phase == KEYVALET_LOCK_PHASE_RECOVERY) {
@@ -244,7 +280,9 @@ esp_err_t keyvalet_lock_pulse(const keyvalet_hardware_profile_t *profile,
         xSemaphoreGive(s_output_lock);
         return ESP_ERR_INVALID_STATE;
     }
+    s_pulse_reference=0;
     const esp_err_t result = start_lock_pulse_locked(profile, lock);
+    keyvalet_journal_post(result==ESP_OK?KEYVALET_EVENT_ACTUATOR_STARTED:KEYVALET_EVENT_ACTUATOR_FAILED,0,lock+1,0,result==ESP_OK?profile->solenoid_pulse_ms:1);
     xSemaphoreGive(s_output_lock);
     return result;
 }
@@ -265,6 +303,9 @@ esp_err_t keyvalet_lock_reserve(const keyvalet_hardware_profile_t *profile,
 
 esp_err_t keyvalet_lock_pulse_reserved(
     const keyvalet_hardware_profile_t *profile, keyvalet_lock_id_t lock)
+{ return keyvalet_lock_pulse_reserved_reference(profile,lock,0); }
+esp_err_t keyvalet_lock_pulse_reserved_reference(
+    const keyvalet_hardware_profile_t *profile,keyvalet_lock_id_t lock,uint32_t reference)
 {
     if (!lock_request_valid(profile, lock)) return ESP_ERR_INVALID_STATE;
     xSemaphoreTake(s_output_lock, portMAX_DELAY);
@@ -273,7 +314,9 @@ esp_err_t keyvalet_lock_pulse_reserved(
         xSemaphoreGive(s_output_lock);
         return ESP_ERR_INVALID_STATE;
     }
+    s_pulse_reference=reference;
     const esp_err_t result = start_lock_pulse_locked(profile, lock);
+    keyvalet_journal_post(result==ESP_OK?KEYVALET_EVENT_ACTUATOR_STARTED:KEYVALET_EVENT_ACTUATOR_FAILED,0,lock+1,reference,result==ESP_OK?profile->solenoid_pulse_ms:1);
     xSemaphoreGive(s_output_lock);
     return result;
 }
@@ -289,10 +332,10 @@ esp_err_t keyvalet_lock_cancel_reservation(
     return cancelled ? ESP_OK : ESP_ERR_INVALID_STATE;
 }
 
-esp_err_t keyvalet_lock_status_get(keyvalet_lock_status_t *status)
+static esp_err_t lock_status(keyvalet_lock_status_t *status,TickType_t wait)
 {
     if (status == NULL || s_output_lock == NULL) return ESP_ERR_INVALID_STATE;
-    xSemaphoreTake(s_output_lock, portMAX_DELAY);
+    if(xSemaphoreTake(s_output_lock,wait)!=pdTRUE)return ESP_ERR_INVALID_STATE;
     status->phase = s_arbiter.phase;
     status->selected = s_arbiter.selected;
     for (size_t index = 0; index < KEYVALET_LOCK_COUNT; ++index)
@@ -305,6 +348,10 @@ esp_err_t keyvalet_lock_status_get(keyvalet_lock_status_t *status)
     xSemaphoreGive(s_output_lock);
     return ESP_OK;
 }
+esp_err_t keyvalet_lock_status_get(keyvalet_lock_status_t *status)
+{return lock_status(status,portMAX_DELAY);}
+esp_err_t keyvalet_lock_status_try_get(keyvalet_lock_status_t *status)
+{return lock_status(status,0);}
 
 esp_err_t keyvalet_sensor_configure(const keyvalet_hardware_profile_t *profile,
                                    keyvalet_sensor_id_t sensor)
@@ -384,6 +431,17 @@ esp_err_t keyvalet_hardware_io_init(const keyvalet_hardware_profile_t *profile)
     };
     ESP_RETURN_ON_ERROR(gpio_config(&led_config), "hardware_io",
                         "Unable to configure status LED output");
+    const ledc_timer_config_t led_timer = {
+        .speed_mode = LEDC_LOW_SPEED_MODE, .duty_resolution = LEDC_TIMER_8_BIT,
+        .timer_num = LEDC_TIMER_1, .freq_hz = 4000, .clk_cfg = LEDC_USE_XTAL_CLK,
+    };
+    ESP_RETURN_ON_ERROR(ledc_timer_config(&led_timer), "hardware_io", "LED PWM timer");
+    const ledc_channel_config_t led_channel = {
+        .gpio_num = profile->status_led_gpio, .speed_mode = LEDC_LOW_SPEED_MODE,
+        .channel = LEDC_CHANNEL_1, .timer_sel = LEDC_TIMER_1,
+        .duty = 0, .flags.output_invert = !profile->status_led_active_high,
+    };
+    ESP_RETURN_ON_ERROR(ledc_channel_config(&led_channel), "hardware_io", "LED PWM channel");
     ESP_RETURN_ON_ERROR(keyvalet_status_led_set(profile, false), "hardware_io",
                         "Unable to hold status LED inactive");
 

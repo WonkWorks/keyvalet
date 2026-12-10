@@ -9,11 +9,64 @@ static void hash(cJSON *o,const char *name,const uint8_t *bytes,size_t n){
     cJSON_AddStringToObject(o,name,text);
 }
 static void integer(cJSON *o,const char *name,uint64_t n){char text[24];snprintf(text,sizeof(text),"%" PRIu64,n);cJSON_AddStringToObject(o,name,text);}
+static cJSON *runtime_json(const keyvalet_diagnostic_sample_t *s)
+{
+    cJSON *o=cJSON_CreateObject();if(!o)return NULL;
+    bool ok=cJSON_AddBoolToObject(o,"available",s->runtime_valid)!=NULL;
+    if(s->runtime_valid){
+        const keyvalet_device_status_t *d=&s->runtime;
+        integer(o,"sampled_uptime_ms",d->sampled_uptime_ms);
+        integer(o,"configuration_revision",d->configuration_revision);
+        ok=ok&&cJSON_AddBoolToObject(o,"ack_storage_healthy",d->ack_healthy);
+        ok=ok&&cJSON_AddBoolToObject(o,"outputs_known",d->outputs_known);
+        if(d->outputs_known){
+            ok=ok&&cJSON_AddNumberToObject(o,"arbiter_phase",d->outputs.phase);
+            ok=ok&&cJSON_AddNumberToObject(o,"selected_lock",d->outputs.selected+1);
+            ok=ok&&cJSON_AddNumberToObject(o,"recovery_remaining_ms",d->outputs.recovery_remaining_ms);
+        }
+        cJSON *sensors=cJSON_AddArrayToObject(o,"sensors"),*locks=cJSON_AddArrayToObject(o,"locks");
+        ok=ok&&sensors&&locks;
+        for(unsigned i=0;i<4&&ok;i++){
+            cJSON *r=cJSON_CreateObject();if(!r){ok=false;break;}
+            if(!cJSON_AddItemToArray(sensors,r)){cJSON_Delete(r);ok=false;break;}
+            ok=cJSON_AddNumberToObject(r,"sensor",i+1)&&
+                cJSON_AddBoolToObject(r,"enabled",d->sensor_enabled[i])&&
+                cJSON_AddBoolToObject(r,"known",d->sensor_known[i])&&
+                cJSON_AddStringToObject(r,"state",!d->sensor_known[i]?"UNKNOWN":d->sensor_open[i]?"OPEN":"CLOSED")&&
+                cJSON_AddBoolToObject(r,"monitoring",d->sensor_monitoring_enabled[i])&&
+                cJSON_AddBoolToObject(r,"alarm_active",d->sensor_alarm_active[i])&&
+                cJSON_AddNumberToObject(r,"alarm_reason",d->alarm_reason[i])&&
+                cJSON_AddBoolToObject(r,"silenced",d->sensor_alarm_silenced[i])&&
+                cJSON_AddNumberToObject(r,"ack_used",d->ack_used[i])&&
+                cJSON_AddNumberToObject(r,"ack_remaining",3-d->ack_used[i]);
+            integer(r,"silence_until_uptime_ms",d->silence_until_ms[i]>0?(uint64_t)d->silence_until_ms[i]:0);
+            ok=ok&&cJSON_GetArraySize(r)==11;
+        }
+        for(unsigned i=0;i<2&&ok;i++){
+            cJSON *r=cJSON_CreateObject();if(!r){ok=false;break;}
+            if(!cJSON_AddItemToArray(locks,r)){cJSON_Delete(r);ok=false;break;}
+            ok=cJSON_AddNumberToObject(r,"lock",i+1)&&
+                cJSON_AddBoolToObject(r,"enabled",d->lock_enabled[i])&&
+                cJSON_AddBoolToObject(r,"sensor_required",d->lock_sensor_required[i])&&
+                cJSON_AddBoolToObject(r,"guard_active",d->lock_operation_active[i])&&
+                cJSON_AddBoolToObject(r,"guard_started",d->guard_started[i]);
+            if(d->outputs_known)ok=ok&&cJSON_AddBoolToObject(r,"output_active",d->outputs.active[i]);
+            integer(r,"authorized_open_until_uptime_ms",d->authorized_open_until_ms[i]>0?(uint64_t)d->authorized_open_until_ms[i]:0);
+            integer(r,"expected_open_until_uptime_ms",d->expected_open_until_ms[i]>0?(uint64_t)d->expected_open_until_ms[i]:0);
+            integer(r,"guard_until_uptime_ms",d->guard_until_ms[i]>0?(uint64_t)d->guard_until_ms[i]:0);
+            ok=ok&&cJSON_GetArraySize(r)==8+(int)d->outputs_known;
+        }
+        ok=ok&&cJSON_GetArraySize(o)==7+3*(int)d->outputs_known;
+    }
+    if(!ok){cJSON_Delete(o);return NULL;}return o;
+}
 int keyvalet_device_diagnostics_json(const keyvalet_diagnostic_sample_t *s,char *out,size_t capacity)
 {
     if(!s||!out||capacity<128||capacity>KEYVALET_DIAGNOSTIC_MAX)return -1;
     cJSON *root=cJSON_CreateObject();if(!root)return -1;
     cJSON_AddNumberToObject(root,"protocol_version",1);
+    cJSON *runtime=runtime_json(s);
+    if(!runtime||!cJSON_AddItemToObject(root,"runtime",runtime)){cJSON_Delete(runtime);cJSON_Delete(root);return -1;}
     cJSON *device=cJSON_AddObjectToObject(root,"device"),*network=cJSON_AddObjectToObject(root,"network"),
         *trust=cJSON_AddObjectToObject(root,"trust"),*tls=cJSON_AddObjectToObject(root,"tls"),
         *hardware=cJSON_AddObjectToObject(root,"hardware"),*wss=cJSON_AddObjectToObject(root,"wss"),
@@ -30,6 +83,7 @@ int keyvalet_device_diagnostics_json(const keyvalet_diagnostic_sample_t *s,char 
     if(s->network_valid&&s->network.connected)cJSON_AddStringToObject(network,"ipv4",s->network.ip_address);
     else cJSON_AddNullToObject(network,"ipv4");
     cJSON_AddBoolToObject(network,"persistence_uncertain",s->network_valid&&s->network.persistence_uncertain);
+    cJSON_AddBoolToObject(network,"clock_valid",s->clock_valid);
     cJSON_AddBoolToObject(trust,"healthy",s->trust_healthy);cJSON_AddBoolToObject(trust,"lifecycle_available",s->lifecycle_present);
     if(s->lifecycle_present){
         cJSON_AddNumberToObject(trust,"lifecycle_state",s->lifecycle.state);
@@ -79,12 +133,14 @@ int keyvalet_device_diagnostics_json(const keyvalet_diagnostic_sample_t *s,char 
     cJSON_AddBoolToObject(caps,"independent_channel_configuration",true);cJSON_AddBoolToObject(caps,"maintenance_diagnostic_transport",true);
     cJSON_AddBoolToObject(caps,"admin_v1",true);
     cJSON_AddBoolToObject(caps,"operational_diagnostics",!s->recovery);
+    cJSON_AddNumberToObject(caps,"event_schema_version",KEYVALET_EVENT_SCHEMA_VERSION);
+    cJSON_AddBoolToObject(caps,"maintenance_journal",true);
     /* Allocation failures must not publish a valid-looking partial schema. */
-    bool complete=channels_complete&&cJSON_GetArraySize(root)==9&&cJSON_GetArraySize(device)==9+(int)s->app_hash_valid
-        &&cJSON_GetArraySize(network)==4&&cJSON_GetArraySize(trust)==2+6*(int)s->lifecycle_present
+    bool complete=channels_complete&&cJSON_GetArraySize(root)==10&&cJSON_GetArraySize(device)==9+(int)s->app_hash_valid
+        &&cJSON_GetArraySize(network)==5&&cJSON_GetArraySize(trust)==2+6*(int)s->lifecycle_present
         &&cJSON_GetArraySize(tls)==6+2*(int)s->tls.candidate+3*(int)s->tls.active+3*(int)s->tls.fingerprints_valid
         &&cJSON_GetArraySize(hardware)==3+4*(int)s->settings_healthy&&cJSON_GetArraySize(wss)==3
-        &&cJSON_GetArraySize(journal)==1+15*(int)s->journal_valid+(int)s->ack_valid&&cJSON_GetArraySize(caps)==8;
+        &&cJSON_GetArraySize(journal)==1+15*(int)s->journal_valid+(int)s->ack_valid&&cJSON_GetArraySize(caps)==10;
     int n=complete&&cJSON_PrintPreallocated(root,out,(int)capacity,false)?(int)strlen(out):-1;
     cJSON_Delete(root);return n;
 }

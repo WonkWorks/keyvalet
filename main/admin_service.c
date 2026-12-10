@@ -14,6 +14,7 @@
 #include "settings.h"
 #include "tls_identity.h"
 #include "time_sync.h"
+#include "release_device.h"
 #include "esp_app_desc.h"
 #include "esp_ota_ops.h"
 #include "esp_random.h"
@@ -98,6 +99,7 @@ esp_err_t keyvalet_admin_service_init(void){
     return ESP_OK;
 }
 void keyvalet_admin_service_connected(void){
+    if(keyvalet_release_blocked())return;
     char boot[33];if(!s_lock||!keyvalet_readiness_service_boot(boot))return;
     xSemaphoreTake(s_lock,portMAX_DELAY);
     /* Reconcile only previously authorized durable intents, never replay their
@@ -107,7 +109,10 @@ void keyvalet_admin_service_connected(void){
         if(s_work.sequence&&state_hash(s_work.action,actual)){
             if(!memcmp(actual,s_work.target,32))s_work.outcome=KV_ADMIN_APPLIED_RECOVERED;
             else if(!memcmp(actual,s_work.before,32))s_work.outcome=KV_ADMIN_NOT_APPLIED_RECOVERED;
-            if((s_work.outcome==KV_ADMIN_APPLIED_RECOVERED||s_work.outcome==KV_ADMIN_NOT_APPLIED_RECOVERED)&&sign_result(&s_work,boot)&&keyvalet_admin_store_save(&s_work,false)==ESP_OK)s_blocked=false;
+            if((s_work.outcome==KV_ADMIN_APPLIED_RECOVERED||s_work.outcome==KV_ADMIN_NOT_APPLIED_RECOVERED)&&sign_result(&s_work,boot)&&keyvalet_admin_store_save(&s_work,false)==ESP_OK){
+                s_blocked=false;char id[33];keyvalet_admin_hex(s_work.operation_id,16,id);
+                keyvalet_journal_post(KEYVALET_EVENT_ADMIN_OUTCOME,0,s_work.action,keyvalet_journal_operation(id),s_work.outcome);
+            }
         }
     }xSemaphoreGive(s_lock);
 }
@@ -170,6 +175,7 @@ static int handle(int fd,const char *json,size_t length,const char *boot,const c
     cJSON *r=keyvalet_protocol_parse(json,length);const char *type=keyvalet_protocol_string(r,"type"),*request=keyvalet_protocol_string(r,"request_id");
     if(!keyvalet_protocol_hex(request,16))request="";
     const char *code="MALFORMED";char opid[33]="";int n=0;
+    if(keyvalet_release_blocked()){code="RELEASE_GATE_ACTIVE";goto rejected;}
     admin_client_t *client=NULL;unsigned start=usb?4:0,end=usb?5:4;
     for(unsigned i=start;i<end;i++)if(s_clients[i].used&&s_clients[i].fd==fd){client=&s_clients[i];break;}
     if(!client)for(unsigned i=start;i<end;i++)if(!s_clients[i].used){client=&s_clients[i];break;}
@@ -225,6 +231,20 @@ static int handle(int fd,const char *json,size_t length,const char *boot,const c
     keyvalet_admin_challenge_t *c=&client->challenge;
     if(usb&&(KV_ADMIN_MAINTENANCE(c->action)||c->action==KV_ADMIN_ENABLED||c->action==KV_ADMIN_CONFIG||c->action==KV_ADMIN_BIND||c->action==KV_ADMIN_ACK)){code="USB_OPERATION_NOT_ALLOWED";goto rejected;}
     if(usb&&c->action!=KV_ADMIN_VERIFY&&!physical){code="PHYSICAL_CONFIRMATION_REQUIRED";goto rejected;}
+    if(c->action==KV_ADMIN_RELEASE){
+        if(!usb||!physical){code="RECOVERY_USB_PHYSICAL_REQUIRED";goto rejected;}
+        if(s_blocked||!keyvalet_admin_store_healthy()){code="RECONCILIATION_REQUIRED";goto rejected;}
+        code=keyvalet_release_preflight(c);if(strcmp(code,"OK"))goto rejected;
+        keyvalet_admin_challenge_t checked=*c;checked.live=true;
+        char canonical[1024],checked_id[33];int64_t issued,expires;
+        code=keyvalet_admin_proof(&checked,r,&lc,now,utc,checked_id,canonical);
+        keyvalet_protocol_number(r,"issued_at",&issued);keyvalet_protocol_number(r,"expires_at",&expires);
+        if(strcmp(code,"AUTHORIZED")||keyvalet_security_admin_consume(&lc,opid,c->challenge,
+            canonical,keyvalet_protocol_string(r,"signature"),issued,expires)!=ESP_OK){code="AUTHORIZATION_OR_REPLAY_REJECTED";goto rejected;}
+        code=keyvalet_release_begin(c,opid);
+        n=result(out,size,request,opid,!strcmp(code,"RELEASE_INTENT_DURABLE_REBOOT_REQUIRED"),code,NULL,session);
+        goto done;
+    }
     memset(&s_work,0,sizeof(s_work));s_work.action=c->action;s_work.payload_length=c->length;memcpy(s_work.payload,c->payload,c->length);keyvalet_admin_unhex(opid,s_work.operation_id,16);keyvalet_admin_unhex(c->request_id,s_work.request_id,16);
     if(c->action==KV_ADMIN_VERIFY){s_work.outcome=KV_ADMIN_APPLIED;
         if(!sign_result(&s_work,boot)){code="RECEIPT_UNAVAILABLE";goto rejected;}
@@ -248,6 +268,7 @@ static int handle(int fd,const char *json,size_t length,const char *boot,const c
          * not completed activation. Worker stops old listener before selection;
          * subsequent ordinary reconciliation observes the actual selector. */
         s_work.outcome=KV_ADMIN_UNCERTAIN;
+        keyvalet_journal_post(KEYVALET_EVENT_MAINTENANCE_OUTCOME,0,c->action,keyvalet_journal_operation(opid),s_work.outcome);
         if(!sign_result(&s_work,boot)){code="RECONCILIATION_REQUIRED";goto rejected;}
         n=result(out,size,request,opid,true,"ACTIVATION_PENDING",&s_work,session);strcpy(client->receipt_id,opid);goto done;
     }
@@ -256,7 +277,17 @@ static int handle(int fd,const char *json,size_t length,const char *boot,const c
     s_work.outcome=e==ESP_OK&&known&&!memcmp(actual,s_work.target,32)?KV_ADMIN_APPLIED:known&&!memcmp(actual,s_work.before,32)?KV_ADMIN_REJECTED:KV_ADMIN_UNCERTAIN;
     if(!sign_result(&s_work,boot)||keyvalet_admin_store_save(&s_work,false)!=ESP_OK){code="RECONCILIATION_REQUIRED";goto rejected;}
     s_blocked=s_work.outcome==KV_ADMIN_UNCERTAIN;
-    if(s_work.outcome==KV_ADMIN_APPLIED&&!KV_ADMIN_MAINTENANCE(c->action)){int64_t wall=0;bool valid=keyvalet_time_get_utc(&wall);if(keyvalet_journal_append_observed(KEYVALET_EVENT_ADMIN_OPERATION,0,c->action,(uint64_t)now/1000,wall,valid,keyvalet_admin_le(s_work.operation_id,8))!=ESP_OK)keyvalet_journal_capture_lost(false);}
+    /* Preserve the synchronous applied marker. Its legacy prefix is not a
+     * join key; ADMIN_OUTCOME adds complete public operation provenance. */
+    if(s_work.outcome==KV_ADMIN_APPLIED&&!KV_ADMIN_MAINTENANCE(c->action)){
+        int64_t wall=0;bool valid=keyvalet_time_get_utc(&wall);
+        if(keyvalet_journal_append_observed(KEYVALET_EVENT_ADMIN_OPERATION,0,c->action,
+            (uint64_t)now/1000,wall,valid,keyvalet_admin_le(s_work.operation_id,8))!=ESP_OK)
+            keyvalet_journal_capture_lost(false);
+    }
+    keyvalet_journal_post(KV_ADMIN_MAINTENANCE(c->action)?KEYVALET_EVENT_MAINTENANCE_OUTCOME:KEYVALET_EVENT_ADMIN_OUTCOME,
+        0,c->action,keyvalet_journal_operation(opid),s_work.outcome);
+    if(usb&&physical)keyvalet_journal_post(KEYVALET_EVENT_PHYSICAL_CONFIRMATION,0,2,0,0);
     const char *reason=s_work.outcome==KV_ADMIN_APPLIED?"APPLIED":s_work.outcome==KV_ADMIN_UNCERTAIN?"PERSISTENCE_UNCERTAIN":
         e==ESP_ERR_TIMEOUT?"REPLAY_CLOCK_REQUIRED":e==ESP_ERR_NOT_ALLOWED?"AUTHORIZATION_OR_REPLAY_REJECTED":e==ESP_ERR_INVALID_STATE?"STATE_CONFLICT":"OPERATION_REJECTED";
     n=result(out,size,request,opid,s_work.outcome==KV_ADMIN_APPLIED,reason,&s_work,session);strcpy(client->receipt_id,opid);goto done;
@@ -266,6 +297,24 @@ rejected:
     }
     n=result(out,size,request,opid,false,code,NULL,session);
 done:cJSON_Delete(r);return n;
+}
+bool keyvalet_admin_service_journal_authorized(int fd){
+    if(keyvalet_release_blocked())return false;
+    char boot[33],session[33];
+    if(!s_lock||!keyvalet_readiness_service_binding(fd,boot,session))return false;
+    xSemaphoreTake(s_lock,portMAX_DELAY);
+    keyvalet_lifecycle_t lc;uint8_t generation[32];int64_t utc;
+    bool allowed=false;
+    if(keyvalet_security_lifecycle_get(&lc)&&lc.state!=KEYVALET_LC_DEAUTHORIZED&&
+       keyvalet_time_get_utc(&utc)&&keyvalet_admin_lifecycle_hash(&lc,generation)){
+        for(unsigned i=0;i<4;i++){
+            admin_client_t *c=&s_clients[i];
+            if(c->used&&c->fd==fd&&!strcmp(c->session,session)&&
+               c->lease_deadline>esp_timer_get_time()&&c->lease_expires>utc&&
+               !memcmp(c->lease_generation,generation,32))allowed=true;
+        }
+    }
+    xSemaphoreGive(s_lock);return allowed;
 }
 int keyvalet_admin_service_handle(int fd,const char *json,size_t length,char *out,size_t capacity){
     char boot[33],session[33];if(!s_lock||!keyvalet_readiness_service_binding(fd,boot,session))return result(out,capacity,"","",false,"SESSION_REQUIRED",NULL,"");

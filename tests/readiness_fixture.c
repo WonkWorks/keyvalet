@@ -40,6 +40,14 @@ int esp_reset_reason(void){return 3;}
 static keyvalet_hardware_profile_t profile={.name="keyvalet-v0.4.2"};
 const keyvalet_hardware_profile_t *keyvalet_hardware_profile(void){return &profile;}
 esp_err_t keyvalet_settings_get(keyvalet_settings_t *out){memset(out,0,sizeof(*out));out->schema_version=5;out->revision=9;out->channels_approved=channels_approved;return ESP_OK;}
+esp_err_t keyvalet_device_status_get(keyvalet_device_status_t *out){
+    memset(out,0,sizeof(*out));out->configuration_revision=9;out->sampled_uptime_ms=mono/1000;
+    out->ack_healthy=true;out->outputs_known=true;out->outputs.phase=KEYVALET_LOCK_PHASE_READY;
+    out->sensor_enabled[0]=out->sensor_known[0]=out->sensor_open[0]=true;
+    out->sensor_monitoring_enabled[0]=out->sensor_alarm_active[0]=out->sensor_alarm_silenced[0]=true;
+    out->alarm_reason[0]=4;out->ack_used[0]=2;out->silence_until_ms[0]=mono/1000+30000;
+    return ESP_OK;
+}
 esp_err_t keyvalet_network_status_get(keyvalet_network_status_t *out){memset(out,0,sizeof(*out));out->connected=s_connected;out->available=true;if(s_connected)strcpy(out->ip_address,"192.0.2.28");return ESP_OK;}
 esp_err_t keyvalet_tls_public_status_get(keyvalet_tls_public_status_t *out){memset(out,0,sizeof(*out));out->available=out->active=out->ready=out->writable=out->fingerprints_valid=true;out->generation=7;memset(out->spki_sha256,1,32);memset(out->leaf_sha256,2,32);memset(out->chain_sha256,3,32);return ESP_OK;}
 esp_err_t keyvalet_journal_get_stats(keyvalet_journal_stats_t *out){memset(out,0,sizeof(*out));out->record_capacity=40960;out->valid_record_count=10;out->oldest_sequence=4;out->latest_sequence=13;out->health=KEYVALET_JOURNAL_HEALTHY;out->history_healthy=true;out->history.epoch[0]=7;return ESP_OK;}

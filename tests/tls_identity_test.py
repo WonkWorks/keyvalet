@@ -45,7 +45,7 @@ def main():
         subprocess.run(["cc", "-shared", "-fPIC", "-D_GNU_SOURCE", "-std=c11", "-Wall", "-Wextra", "-Werror",
             "-Wno-sign-compare", "-I" + str(ROOT / "tests/host_stubs"), "-I" + str(ROOT / "main"),
             "-I" + str(MBED / "include"), "-I" + str(IDF / "components/json/cJSON"),
-            str(ROOT / "tests/tls_identity_test.c"), str(ROOT / "main/tls_material.c"),
+            str(ROOT / "tests/tls_identity_test.c"), str(ROOT / "tests/event_log_stub.c"), str(ROOT / "main/tls_material.c"),
             str(IDF / "components/json/cJSON/cJSON.c"),
             str(args.mbedtls_build / "library/libmbedx509.a"), str(args.mbedtls_build / "library/libmbedcrypto.a"),
             "-lpthread", "-lm", "-o", str(shared)], check=True)
@@ -287,6 +287,7 @@ def main():
         assert not fw.test_ready()  # expired active tuple retained for USB recovery
         fw.test_clock(int(time.time()), 1)
         assert fw.test_ready()
+        assert all(fw.test_event_count(11, action)>0 for action in (1,2,3))
         print("PASS: actual P-256/CSR/SAN/key/chain/time validation; durable candidate/selector faults; reboot/re-key; Origins; bounded USB integrity/order/expiry/recovery")
 
 

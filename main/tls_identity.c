@@ -7,6 +7,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "hardware_io.h"
+#include "journal.h"
 #include "network_manager.h"
 #include "nvs.h"
 #include "nvs_flash.h"
@@ -20,6 +21,11 @@ static nvs_handle_t s_nvs;
 static keyvalet_tls_status_t s_status;
 static int s_active = -1, s_candidate = -1;
 static uint32_t s_generation;
+static void identity_event(unsigned action,esp_err_t result)
+{
+    if(result==ESP_OK||!s_status.writable)
+        keyvalet_journal_post(KEYVALET_EVENT_TLS_IDENTITY,0,action,s_generation,result==ESP_OK?1:2);
+}
 static char s_device_uid[22];
 static const char *const slots[] = {"identity0", "identity1"};
 _Static_assert(sizeof(keyvalet_tls_credentials_t) < 8192, "Bounded TLS slot exceeds storage budget");
@@ -214,6 +220,7 @@ esp_err_t keyvalet_tls_prepare(const char *hostname,
         result = write_slot(slot, record);
         if (result == ESP_OK) { s_candidate = slot; s_generation = record->generation; }
     }
+    identity_event(1,result);
     xSemaphoreGive(s_lock); keyvalet_tls_credentials_free(record); return result;
 }
 
@@ -233,6 +240,7 @@ esp_err_t keyvalet_tls_install(const char *chain, size_t length)
             length, record->hostname, now, NULL, NULL);
         if (result == ESP_OK) result = write_slot(s_candidate, record);
     }
+    identity_event(2,result);
     xSemaphoreGive(s_lock); keyvalet_tls_credentials_free(record); return result;
 }
 
@@ -253,6 +261,7 @@ esp_err_t keyvalet_tls_activate(void)
         result = persist("selected", &selected, sizeof(selected));
         if (result == ESP_OK) { s_active = selected; s_candidate = -1; adopt_metadata(record); }
     }
+    identity_event(3,result);
     xSemaphoreGive(s_lock); keyvalet_tls_credentials_free(record); return result;
 }
 
@@ -267,7 +276,7 @@ esp_err_t keyvalet_tls_discard_candidate(void)
             result = nvs_erase_key(s_nvs, slots[s_candidate]);
             if (result == ESP_OK) result = nvs_commit(s_nvs);
             keyvalet_lock_flash_end();
-            if (result == ESP_OK) s_candidate = -1;
+            if (result == ESP_OK) { s_candidate = -1;identity_event(4,result); }
             else s_status.writable = false;
         }
     }

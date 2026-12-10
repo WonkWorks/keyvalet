@@ -7,10 +7,11 @@ typedef enum {
     KV_ADMIN_VERIFY=1,KV_ADMIN_ENABLED,KV_ADMIN_CONFIG,KV_ADMIN_BIND,KV_ADMIN_ACK,
     KV_ADMIN_STAGE,KV_ADMIN_COMMIT,KV_ADMIN_ABORT,KV_ADMIN_DEAUTHORIZE,
     KV_ADMIN_FW_RECOVERY,KV_ADMIN_FW_STAGE,KV_ADMIN_FW_ACTIVATE,
-    KV_ADMIN_TLS_PREPARE,KV_ADMIN_TLS_INSTALL,KV_ADMIN_TLS_ACTIVATE
+    KV_ADMIN_TLS_PREPARE,KV_ADMIN_TLS_INSTALL,KV_ADMIN_TLS_ACTIVATE,
+    KV_ADMIN_RELEASE = 16
 } keyvalet_admin_action_t;
 #define KV_ADMIN_MAINTENANCE(a) ((a)>=KV_ADMIN_FW_RECOVERY&&(a)<=KV_ADMIN_TLS_ACTIVATE)
-typedef struct {
+typedef struct keyvalet_admin_challenge {
     keyvalet_admin_action_t action;
     uint8_t payload[KEYVALET_ADMIN_PAYLOAD_MAX];size_t length;
     char request_id[33],challenge[65],payload_hash[65],boot[33],session[33];

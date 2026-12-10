@@ -3,6 +3,7 @@
 #include <string.h>
 #include "esp_crc.h"
 #include "hardware_io.h"
+#include "journal.h"
 #include "nvs.h"
 
 static nvs_handle_t s_nvs;
@@ -109,6 +110,7 @@ esp_err_t keyvalet_wifi_store_save(const keyvalet_wifi_credentials_t *credential
          * from an older RAM copy; reboot reloads the actual durable credentials. */
         if (result != ESP_OK) s_writable = false;
     }
+    keyvalet_journal_post(KEYVALET_EVENT_NETWORK_CONFIG,0,1,0,result==ESP_OK?1:2);
     volatile uint8_t *secret = raw;
     for (size_t i = 0; i < sizeof(raw); ++i) secret[i] = 0;
     return result;

@@ -23,12 +23,13 @@ static keyvalet_settings_t configuration = {
     .sensor_monitoring_enabled = {true, true, true, true},
 };
 static bool settings_health = true;
+static unsigned pending_inputs;
 bool keyvalet_settings_operational_allowed(void) { return settings_health; }
 static const keyvalet_hardware_profile_t profile = {
     .lock_gpio = {10, 3}, .sensor_gpio = {6, 7, 18, 19},
     .status_led_gpio = 4, .button_gpio = 2, .solenoid_active_high = true,
     .solenoid_pulse_ms = 350, .lock_recovery_ms = 2000,
-    .alarm_repeat_ms = 2000, .alarm_silence_ms = 180000,
+    .alarm_repeat_ms = 2000,
     .button_pairing_hold_ms = 5000, .button_restart_hold_ms = 10000,
 };
 
@@ -39,7 +40,7 @@ SemaphoreHandle_t xSemaphoreCreateMutex(void)
     return mutex;
 }
 int xSemaphoreTake(SemaphoreHandle_t mutex, unsigned timeout)
-{ (void)timeout; assert(pthread_mutex_lock(mutex) == 0); return 1; }
+{ if(!timeout)return pthread_mutex_trylock(mutex)==0;assert(pthread_mutex_lock(mutex) == 0); return 1; }
 int xSemaphoreGive(SemaphoreHandle_t mutex)
 { assert(pthread_mutex_unlock(mutex) == 0); return 1; }
 void vSemaphoreDelete(SemaphoreHandle_t mutex)
@@ -58,6 +59,14 @@ int xQueueSend(QueueHandle_t queue, const void *item, unsigned timeout)
     return pdTRUE; }
 int xQueueReceive(QueueHandle_t queue, void *item, unsigned timeout)
 { (void)queue; (void)item; (void)timeout; return 0; }
+unsigned uxQueueMessagesWaiting(QueueHandle_t queue)
+{ (void)queue;
+#ifdef M6_CHANNEL_CONTROLLER_TEST
+    return queued + pending_inputs;
+#else
+    return pending_inputs;
+#endif
+}
 int xTaskCreate(void (*task)(void *), const char *name, unsigned stack,
     void *argument, unsigned priority, void *handle)
 { (void)task; (void)name; (void)stack; (void)argument; (void)priority; (void)handle; return pdPASS; }
@@ -90,8 +99,6 @@ esp_err_t keyvalet_journal_append(keyvalet_event_type_t type, uint16_t flags, ui
     return ESP_OK;
 }
 size_t keyvalet_web_server_client_count(void) { return 0; }
-esp_err_t keyvalet_network_last_ipv4_octet(uint8_t *octet)
-{ *octet = 5; return ESP_OK; }
 bool keyvalet_security_pairing_active(void) { return false; }
 esp_err_t keyvalet_security_open_pairing_window(void) { return ESP_OK; }
 void keyvalet_security_close_pairing_window(void) { }
@@ -106,7 +113,25 @@ esp_err_t keyvalet_piezo_play_alarm_chirp(void)
 { audio = KEYVALET_PIEZO_REMINDER_ALARM; ++ordinary_count; return ESP_OK; }
 esp_err_t keyvalet_piezo_play_pairing_cue(void) { return ESP_OK; }
 esp_err_t keyvalet_piezo_play_hold_indication(void) { return ESP_OK; }
-esp_err_t keyvalet_piezo_play_ip_octet(uint8_t octet) { (void)octet; return ESP_OK; }
+static unsigned unlock_cues;
+void keyvalet_piezo_note_unlock(void) { ++unlock_cues; }
+void keyvalet_piezo_service(void) { }
+/* Real acknowledgment storage adapter, fault-injected in feedback tests. */
+#include "nvs.h"
+static uint8_t ack_blob[12];
+static bool ack_present, ack_fail;
+esp_err_t nvs_open(const char *name, int mode, nvs_handle_t *h)
+{ (void)mode; assert(!strcmp(name,"keyvalet")); *h=1; return ESP_OK; }
+void nvs_close(nvs_handle_t h) { (void)h; }
+esp_err_t nvs_get_blob(nvs_handle_t h,const char *key,void *out,size_t *n)
+{ (void)h;assert(!strcmp(key,"alarm_ack_v1"));if(!ack_present)return ESP_ERR_NVS_NOT_FOUND;
+  assert(*n>=12);memcpy(out,ack_blob,12);*n=12;return ESP_OK; }
+esp_err_t nvs_set_blob(nvs_handle_t h,const char *key,const void *in,size_t n)
+{ (void)h;assert(!strcmp(key,"alarm_ack_v1")&&n==12);if(ack_fail)return ESP_FAIL;
+  memcpy(ack_blob,in,n);ack_present=true;return ESP_OK; }
+esp_err_t nvs_commit(nvs_handle_t h) { (void)h;return ack_fail?ESP_FAIL:ESP_OK; }
+uint32_t esp_crc32_le(uint32_t crc,const uint8_t *p,uint32_t n)
+{ while(n--){crc^=*p++;for(unsigned b=0;b<8;b++)crc=(crc>>1)^((crc&1)?0xedb88320U:0);}return crc; }
 
 static void state(unsigned lock, bool open, bool initial)
 { paired_sensor_state(lock, open, initial, now_ms()); }

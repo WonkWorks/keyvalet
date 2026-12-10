@@ -5,6 +5,7 @@
 #include "settings.h"
 #include "journal.h"
 #include "journal_sync.h"
+#include "device_controller.h"
 /* Public-only sample: no credential blobs or private keys can enter serializer. */
 typedef struct {
     char uid[22],boot_id[33];
@@ -20,5 +21,7 @@ typedef struct {
     keyvalet_journal_stats_t journal;
     keyvalet_journal_sync_status_t ack;
     size_t connected_clients,ready_clients;
+    bool runtime_valid,clock_valid;
+    keyvalet_device_status_t runtime;
 } keyvalet_diagnostic_sample_t;
 int keyvalet_device_diagnostics_json(const keyvalet_diagnostic_sample_t *sample,char *output,size_t capacity);

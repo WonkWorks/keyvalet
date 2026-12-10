@@ -6,6 +6,7 @@
 
 #include "esp_log.h"
 #include "esp_netif_sntp.h"
+#include "journal.h"
 
 #define KEYVALET_EARLIEST_VALID_UTC 1767225600LL
 
@@ -16,11 +17,11 @@ static bool s_initialized;
 static void time_sync_notification(struct timeval *time_value)
 {
     if (time_value == NULL || time_value->tv_sec < KEYVALET_EARLIEST_VALID_UTC) {
-        atomic_store(&s_time_valid, false);
+        if(atomic_exchange(&s_time_valid,false))keyvalet_journal_state(KEYVALET_EVENT_CLOCK_STATE,0,1);
         ESP_LOGE(TAG, "SNTP supplied an invalid UTC value");
         return;
     }
-    atomic_store(&s_time_valid, true);
+    if(!atomic_exchange(&s_time_valid,true))keyvalet_journal_state(KEYVALET_EVENT_CLOCK_STATE,1,1);
     ESP_LOGI(TAG, "UTC synchronized: %lld", (long long)time_value->tv_sec);
 }
 esp_err_t keyvalet_time_sync_init(void)
@@ -45,7 +46,7 @@ bool keyvalet_time_get_utc(int64_t *utc_seconds)
     }
     const time_t now = time(NULL);
     if ((int64_t)now < KEYVALET_EARLIEST_VALID_UTC) {
-        atomic_store(&s_time_valid, false);
+        if(atomic_exchange(&s_time_valid,false))keyvalet_journal_state(KEYVALET_EVENT_CLOCK_STATE,0,2);
         ESP_LOGE(TAG, "System UTC became invalid; new journal timestamps disabled");
         return false;
     }
@@ -65,6 +66,6 @@ esp_err_t keyvalet_time_set_usb_utc(int64_t utc_seconds)
         return ESP_ERR_INVALID_ARG;
     struct timeval value = {.tv_sec = (time_t)utc_seconds, .tv_usec = 0};
     if (settimeofday(&value, NULL)) return ESP_FAIL;
-    atomic_store(&s_time_valid, true);
+    if(!atomic_exchange(&s_time_valid,true))keyvalet_journal_state(KEYVALET_EVENT_CLOCK_STATE,1,2);
     return ESP_OK;
 }

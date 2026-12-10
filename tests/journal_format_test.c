@@ -6,6 +6,26 @@
 
 int main(void)
 {
+    const keyvalet_event_type_t added[]={
+        KEYVALET_EVENT_IMAGE_IDENTITY,KEYVALET_EVENT_NETWORK_STATE,KEYVALET_EVENT_CLOCK_STATE,
+        KEYVALET_EVENT_READINESS_STATE,KEYVALET_EVENT_HEALTH_STATE,KEYVALET_EVENT_OPERATION_ID,
+        KEYVALET_EVENT_SECURITY_SUMMARY,KEYVALET_EVENT_NETWORK_CONFIG,KEYVALET_EVENT_TLS_IDENTITY,
+        KEYVALET_EVENT_LIFECYCLE_TRANSITION,KEYVALET_EVENT_PHYSICAL_CONFIRMATION,
+        KEYVALET_EVENT_MAINTENANCE_OUTCOME,KEYVALET_EVENT_ADMIN_OUTCOME,
+        KEYVALET_EVENT_UNLOCK_RECEIVED,KEYVALET_EVENT_UNLOCK_REJECTED,
+        KEYVALET_EVENT_ACTUATOR_STARTED,KEYVALET_EVENT_ACTUATOR_COMPLETED,
+        KEYVALET_EVENT_ACTUATOR_FAILED,KEYVALET_EVENT_ACTUATOR_UNCERTAIN,
+        KEYVALET_EVENT_UNLOCK_AUTHORIZATION,KEYVALET_EVENT_SENSOR_BASELINE,
+        KEYVALET_EVENT_ALARM_STARTED,KEYVALET_EVENT_ALARM_CLEARED,
+        KEYVALET_EVENT_ALARM_ACK_GRANTED,KEYVALET_EVENT_ALARM_ACK_EXHAUSTED,
+        KEYVALET_EVENT_ALARM_ACK_RESTORED,KEYVALET_EVENT_ALARM_ACK_STORAGE_FAULT};
+    for(unsigned i=0;i<sizeof(added)/sizeof(added[0]);i++){
+        assert(strcmp(keyvalet_event_type_name(added[i]),"UNKNOWN"));
+        keyvalet_journal_record_t r={.sequence=UINT64_MAX,.type=added[i],.detail=UINT32_MAX,.flags=UINT16_MAX};
+        memset(r.metadata,255,sizeof(r.metadata));uint8_t raw[64];
+        keyvalet_journal_record_encode(raw,&r,true);keyvalet_journal_record_t decoded;
+        assert(keyvalet_journal_record_decode(raw,&decoded)&&decoded.type==added[i]&&decoded.sequence==UINT64_MAX&&decoded.flags==UINT16_MAX&&decoded.detail==UINT32_MAX&&!memcmp(decoded.metadata,r.metadata,12));
+    }
     keyvalet_journal_record_t source = {
         .sequence = 42,
         .uptime_ms = 123456789,

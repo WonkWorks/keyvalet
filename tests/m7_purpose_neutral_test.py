@@ -39,7 +39,8 @@ def main() -> None:
     assert "settings_blob_t" in settings
     assert "migrate" not in settings and "retired_" not in settings
     assert "sensor_monitoring_enabled" in controller
-    assert "open && !initial &&" in controller
+    # Startup OPEN must no longer hide an unresolved alarm after reboot.
+    assert "sensor_alarm_active[sensor] = open &&" in controller
     assert "KEYVALET_EVENT_SENSOR_OPEN = 54" in journal
     assert "record_sensor_event" in controller
     assert "sensor_id" in web

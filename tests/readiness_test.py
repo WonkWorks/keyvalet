@@ -25,7 +25,7 @@ with tempfile.TemporaryDirectory(prefix='keyvalet-readiness-') as directory:
              '-I'+str(ROOT/'tests/readiness_stubs'),'-I'+str(ROOT/'tests/host_stubs'),'-I'+str(ROOT/'main'),
              '-I'+str(IDF/'components/json/cJSON'),'-I'+str(IDF/'components/mbedtls/mbedtls/include'),
              *[str(ROOT/p) for p in ['tests/readiness_fixture.c','main/readiness.c','main/protocol_json.c','main/lifecycle.c','main/replay_record.c','main/replay_window.c','main/diagnostic_snapshot.c','main/device_diagnostics.c','main/connectivity_state.c','main/journal_history.c']],
-             str(IDF/'components/json/cJSON/cJSON.c'),*libraries('mbedcrypto'),'-lpthread','-o',str(path)]
+             str(ROOT/'tests/event_log_stub.c'),str(IDF/'components/json/cJSON/cJSON.c'),*libraries('mbedcrypto'),'-lpthread','-o',str(path)]
         subprocess.run(cmd,check=True)
         f=C.CDLL(str(path))
         for name in ('fixture_handle','fixture_identity','fixture_sign','fixture_disconnected_diagnostics'):
@@ -137,6 +137,13 @@ with tempfile.TemporaryDirectory(prefix='keyvalet-readiness-') as directory:
         data=b''.join(chunks);check(hashlib.sha256(data).hexdigest()==meta['sha256'])
         d=json.loads(data);check(d['device']['device_uid']=='keyvalet-001122abcdef' and d['device']['firmware']=='0.6.0-m6-normal')
         check(d['network']['ipv4']=='192.0.2.28' and d['wss']['ready_clients']==1)
+        check(d['network']['clock_valid'] and d['runtime']['available'])
+        check(d['runtime']['configuration_revision']=='9' and d['runtime']['outputs_known'])
+        reed=d['runtime']['sensors'][0]
+        check(reed['state']=='OPEN' and reed['alarm_active'] and reed['silenced'] and reed['alarm_reason']==4)
+        check(reed['ack_used']==2 and reed['ack_remaining']==1 and isinstance(reed['silence_until_uptime_ms'],str))
+        check(d['runtime']['sensors'][1]['state']=='UNKNOWN')
+        check(d['capabilities']['event_schema_version']==1 and d['capabilities']['maintenance_journal'])
         check(d['trust']['authority_sha256']==c['authority_sha256'])
         check(d['tls']['spki_sha256']=='01'*32 and d['tls']['leaf_certificate_sha256']=='02'*32
               and d['tls']['ordered_chain_sha256']=='03'*32)

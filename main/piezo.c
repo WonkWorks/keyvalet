@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include <stdio.h>
 
-#include "audio_sequence.h"
+#include <stdatomic.h>
 #include "driver/ledc.h"
 #include "esp_check.h"
 #include "esp_log.h"
@@ -18,11 +18,15 @@ static const ledc_timer_t PIEZO_TIMER = LEDC_TIMER_0;
 static const ledc_channel_t PIEZO_CHANNEL = LEDC_CHANNEL_0;
 static const uint32_t PIEZO_HALF_DUTY_8_BIT = 128;
 
-typedef keyvalet_audio_step_t tone_step_t;
+typedef struct { uint32_t frequency_hz, duration_ms; } tone_step_t;
+static atomic_bool s_unlock_pending;
+static atomic_uint s_unlock_time;
+static atomic_bool s_wifi_announced;
 
 static const keyvalet_hardware_profile_t *s_profile;
 static SemaphoreHandle_t s_lock;
 static esp_timer_handle_t s_step_timer;
+static int64_t s_step_deadline_us;
 #define PIEZO_MAX_STEPS 64U
 static tone_step_t s_steps[PIEZO_MAX_STEPS];
 static size_t s_step_count;
@@ -73,13 +77,22 @@ static void step_timer_callback(void *context)
     void *completion_context = NULL;
     esp_err_t result = ESP_OK;
 
-    xSemaphoreTake(s_lock, portMAX_DELAY);
+    /* Never stall the shared esp_timer task (also owns solenoid cutoff). */
+    if (xSemaphoreTake(s_lock, 0) != pdTRUE) {
+        (void)esp_timer_start_once(s_step_timer, 1000);
+        return;
+    }
+    if (s_activity == KEYVALET_PIEZO_NONE || esp_timer_get_time() < s_step_deadline_us) {
+        xSemaphoreGive(s_lock);
+        return; /* A callback already dispatched before preemption is stale. */
+    }
     ++s_step_index;
     if (s_step_index >= s_step_count) {
         finish_sequence_locked(&completed_activity, &completion, &completion_context);
     } else {
         result = piezo_apply_step_locked(&s_steps[s_step_index]);
         if (result == ESP_OK) {
+            s_step_deadline_us = esp_timer_get_time() + s_steps[s_step_index].duration_ms * 1000LL;
             result = esp_timer_start_once(s_step_timer,
                                            s_steps[s_step_index].duration_ms * 1000ULL);
         }
@@ -98,6 +111,22 @@ static void step_timer_callback(void *context)
     }
 }
 
+static unsigned priority(keyvalet_piezo_activity_t activity)
+{
+    switch (activity) {
+    case KEYVALET_PIEZO_URGENT_ALARM: return 6;
+    case KEYVALET_PIEZO_REMINDER_ALARM: return 5;
+    case KEYVALET_PIEZO_HOLD_INDICATION:
+    case KEYVALET_PIEZO_PAIRING: return 4;
+    case KEYVALET_PIEZO_UNLOCK: return 3;
+    case KEYVALET_PIEZO_STARTUP:
+    case KEYVALET_PIEZO_DIAGNOSTIC:
+    case KEYVALET_PIEZO_PAIRING_ACCEPTED: return 2;
+    case KEYVALET_PIEZO_WIFI_CONNECTED: return 1;
+    default: return 0;
+    }
+}
+
 static esp_err_t play_sequence(keyvalet_piezo_activity_t activity,
                                const tone_step_t *steps, size_t step_count,
                                keyvalet_piezo_completion_t completion, void *context)
@@ -108,10 +137,15 @@ static esp_err_t play_sequence(keyvalet_piezo_activity_t activity,
         return ESP_ERR_INVALID_ARG;
     }
 
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    if (s_activity != KEYVALET_PIEZO_NONE) {
+    if (xSemaphoreTake(s_lock, 0) != pdTRUE) return ESP_ERR_INVALID_STATE;
+    if (s_activity != KEYVALET_PIEZO_NONE && priority(activity) <= priority(s_activity)) {
         xSemaphoreGive(s_lock);
         return ESP_ERR_INVALID_STATE;
+    }
+    if (s_activity != KEYVALET_PIEZO_NONE) {
+        (void)esp_timer_stop(s_step_timer);
+        (void)piezo_silence_locked();
+        /* Preempted completion callbacks and melodies are never replayed. */
     }
 
     for (size_t index = 0; index < step_count; ++index) {
@@ -125,6 +159,7 @@ static esp_err_t play_sequence(keyvalet_piezo_activity_t activity,
 
     esp_err_t result = piezo_apply_step_locked(&s_steps[0]);
     if (result == ESP_OK) {
+        s_step_deadline_us = esp_timer_get_time() + s_steps[0].duration_ms * 1000LL;
         result = esp_timer_start_once(s_step_timer, s_steps[0].duration_ms * 1000ULL);
     }
     if (result != ESP_OK) {
@@ -153,7 +188,7 @@ esp_err_t keyvalet_piezo_init(const keyvalet_hardware_profile_t *profile)
         .duty_resolution = LEDC_TIMER_8_BIT,
         .timer_num = PIEZO_TIMER,
         .freq_hz = profile->startup_tone_1_hz,
-        .clk_cfg = LEDC_AUTO_CLK,
+        .clk_cfg = LEDC_USE_XTAL_CLK,
         .deconfigure = false,
     };
     ESP_RETURN_ON_ERROR(ledc_timer_config(&timer_config), TAG,
@@ -227,20 +262,36 @@ esp_err_t keyvalet_piezo_play_hold_indication(void)
 
 esp_err_t keyvalet_piezo_play_wifi_connected(void)
 {
+    const tone_step_t step = {1800, 65};
+    /* The atomic boot allowance serializes network/completion callers. Busy
+     * startup is retried by its existing
+     * completion path; successful playback consumes this boot's allowance. */
+    if (atomic_exchange(&s_wifi_announced, true)) return ESP_OK;
+    esp_err_t e = play_sequence(KEYVALET_PIEZO_WIFI_CONNECTED, &step, 1, NULL, NULL);
+    if (e != ESP_OK) atomic_store(&s_wifi_announced, false);
+    return e;
+}
+
+esp_err_t keyvalet_piezo_play_pairing_accepted(void)
+{
     const tone_step_t steps[] = {
         {1500, 80}, {0, 70}, {2000, 100}, {0, 60}, {2100, 220},
     };
-    return play_sequence(KEYVALET_PIEZO_WIFI_CONNECTED, steps, 5, NULL, NULL);
+    return play_sequence(KEYVALET_PIEZO_PAIRING_ACCEPTED, steps, 5, NULL, NULL);
 }
 
-esp_err_t keyvalet_piezo_play_ip_octet(uint8_t octet)
+void keyvalet_piezo_note_unlock(void)
 {
-    tone_step_t steps[PIEZO_MAX_STEPS];
-    const size_t step_count = keyvalet_ip_octet_sequence(
-        octet, steps, PIEZO_MAX_STEPS);
-    if (step_count == 0) return ESP_ERR_INVALID_ARG;
-    return play_sequence(KEYVALET_PIEZO_IP_ANNOUNCEMENT, steps, step_count,
-                         NULL, NULL);
+    atomic_store(&s_unlock_time, (unsigned)(esp_timer_get_time() / 1000));
+    atomic_store(&s_unlock_pending, true);
+}
+
+void keyvalet_piezo_service(void)
+{
+    if (!atomic_exchange(&s_unlock_pending, false)) return;
+    if ((unsigned)(esp_timer_get_time() / 1000) - atomic_load(&s_unlock_time) > 100) return;
+    const tone_step_t steps[] = {{2400, 45}, {0, 45}, {2800, 45}};
+    (void)play_sequence(KEYVALET_PIEZO_UNLOCK, steps, 3, NULL, NULL);
 }
 
 esp_err_t keyvalet_piezo_play_pairing_cue(void)

@@ -194,13 +194,18 @@ authorized ceremony after reconciliation may retry. TLS/Wi-Fi are not rewritten.
 
 ## RELEASED boundary
 
-Mode 2 is reserved and rejected. FRESH rejects every existing trust record,
-including tombstones, corrupt and legacy records. Future RELEASED authorization
-must extend the versioned request with the exact tombstone hash and prior release
-transition, new installation/key/lifecycle and explicit inherited-policy removal;
-it must retain audit evidence, not delete trust or ask a former active authority
-to authorize a legitimately released device. TLS/network/journal retention is
-undecided. No decommission/re-pair/reset implementation is added here.
+Mode 2 remains reserved/rejected. Ordinary FRESH rejects every existing trust
+record, including tombstones, corrupt and legacy records. A tombstone's startup label is
+now explicitly `DEAUTHORIZED`, not `RELEASED`. Verified release eligibility is
+only the new [RELEASE_DEVICE contract](V07_RELEASE_DEVICE.md): durable current-
+authority release intent, restricted cleanup, physical CLEAN verification, then
+new-key/physical authorization of an exact ADOPTING target before new credential
+provisioning. Existing mode-1 FRESH must exactly match that target and retains all
+its prior signing/physical/image/health gates. ADOPTING alone permits a fully
+reauthorized certificate/request rebinding when trust is already exactly that
+target: independent durable readback only, not replacement/re-enrollment. A
+PAIRED record can never use this exception. Recovery remains non-actuating; its narrowly pinned normal
+handoff is documented there. No old association key/epoch/TLS or proof is reused.
 
 ## Release and TowneCore handoff
 

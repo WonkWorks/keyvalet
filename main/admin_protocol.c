@@ -1,12 +1,13 @@
 #include "admin_protocol.h"
 #include "settings.h"
+#include "release_record.h"
 #include "mbedtls/sha256.h"
 #include "mbedtls/ecdsa.h"
 #include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
-static const char *const names[]={"","VERIFY_STATE","SET_DEVICE_ENABLED","SET_CHANNEL_CONFIG","BIND_JOURNAL_EPOCH","ACK_JOURNAL_V2","AUTHORITY_STAGE","AUTHORITY_COMMIT","AUTHORITY_ABORT","DEAUTHORIZE","FIRMWARE_ENTER_RECOVERY","FIRMWARE_STAGE","FIRMWARE_ACTIVATE","TLS_PREPARE_RENEWAL","TLS_INSTALL","TLS_ACTIVATE"};
-const char *keyvalet_admin_action_name(keyvalet_admin_action_t a){return a>=1&&a<=KV_ADMIN_TLS_ACTIVATE?names[a]:"";}
+static const char *const names[]={"","VERIFY_STATE","SET_DEVICE_ENABLED","SET_CHANNEL_CONFIG","BIND_JOURNAL_EPOCH","ACK_JOURNAL_V2","AUTHORITY_STAGE","AUTHORITY_COMMIT","AUTHORITY_ABORT","DEAUTHORIZE","FIRMWARE_ENTER_RECOVERY","FIRMWARE_STAGE","FIRMWARE_ACTIVATE","TLS_PREPARE_RENEWAL","TLS_INSTALL","TLS_ACTIVATE","RELEASE_DEVICE"};
+const char *keyvalet_admin_action_name(keyvalet_admin_action_t a){return a>=1&&a<=KV_ADMIN_RELEASE?names[a]:"";}
 void keyvalet_admin_hex(const uint8_t *p,size_t n,char *s){const char *d="0123456789abcdef";for(size_t i=0;i<n;i++){s[i*2]=d[p[i]>>4];s[i*2+1]=d[p[i]&15];}s[n*2]=0;}
 bool keyvalet_admin_unhex(const char *s,uint8_t *p,size_t n){if(!keyvalet_protocol_hex(s,n))return false;for(size_t i=0;i<n;i++){unsigned b;if(sscanf(s+i*2,"%2x",&b)!=1)return false;p[i]=(uint8_t)b;}return true;}
 uint64_t keyvalet_admin_le(const uint8_t *p,unsigned n){uint64_t v=0;for(unsigned i=0;i<n;i++)v|=(uint64_t)p[i]<<(i*8);return v;}
@@ -24,6 +25,7 @@ bool keyvalet_admin_signature(const uint8_t key[65],const char *text,const char 
 bool keyvalet_admin_payload_valid(keyvalet_admin_action_t a,const uint8_t *p,size_t n){
     if(!p||n<40||!nonzero(p,32)||!keyvalet_admin_le(p+32,8))return false;
     switch(a){
+    case KV_ADMIN_RELEASE:return keyvalet_release_payload(p,n);
     case KV_ADMIN_VERIFY:case KV_ADMIN_DEAUTHORIZE:return n==40;
     case KV_ADMIN_ENABLED:return n==41&&p[40]<=1;
     case KV_ADMIN_CONFIG:{keyvalet_settings_t s;return n==88&&keyvalet_settings_v5_decode(p+40,48,&s)&&s.channels_approved&&s.revision<UINT64_MAX;}
@@ -44,12 +46,13 @@ const char *keyvalet_admin_begin(keyvalet_admin_challenge_t *c,const cJSON *r,co
     const char *const fields[]={"type","protocol_version","request_id","operation","payload_hex"};int64_t version;
     const char *id=keyvalet_protocol_string(r,"request_id"),*op=keyvalet_protocol_string(r,"operation"),*payload=keyvalet_protocol_string(r,"payload_hex");
     if(!c||!lc||!random||!keyvalet_protocol_fields(r,fields,5)||!keyvalet_protocol_number(r,"protocol_version",&version)||version!=1||!keyvalet_protocol_hex(id,16)||!op||!payload||strlen(payload)>512||strlen(payload)%2||!keyvalet_protocol_hex(boot,16)||!keyvalet_protocol_hex(session,16))return "MALFORMED";
-    keyvalet_admin_action_t a=0;for(unsigned i=1;i<=KV_ADMIN_TLS_ACTIVATE;i++)if(!strcmp(names[i],op))a=(keyvalet_admin_action_t)i;
+    keyvalet_admin_action_t a=0;for(unsigned i=1;i<=KV_ADMIN_RELEASE;i++)if(!strcmp(names[i],op))a=(keyvalet_admin_action_t)i;
     if(!a)return "UNSUPPORTED_OPERATION";
     uint8_t raw[256],hash[32];size_t n=strlen(payload)/2;
     if(!keyvalet_admin_unhex(payload,raw,n)||!keyvalet_admin_payload_valid(a,raw,n))return "INVALID_PAYLOAD";
     if(lc->state!=KEYVALET_LC_ENROLLED&&lc->state!=KEYVALET_LC_STAGED)return "NOT_ENROLLED";
     if(lc->state==KEYVALET_LC_STAGED&&a!=KV_ADMIN_VERIFY&&a!=KV_ADMIN_COMMIT&&a!=KV_ADMIN_ABORT&&a!=KV_ADMIN_DEAUTHORIZE)return "ROTATION_IN_PROGRESS";
+    if(a==KV_ADMIN_RELEASE&&(lc->enabled||lc->successor_present))return "RELEASE_DISABLED_BINDING_REQUIRED";
     if(keyvalet_admin_le(raw+32,8)!=lc->policy_revision)return "REVISION_CONFLICT";
     if(c->live&&now<c->deadline_us)return "CHALLENGE_OUTSTANDING";
     memset(c,0,sizeof(*c));c->action=a;c->length=n;memcpy(c->payload,raw,n);c->lifecycle=*lc;

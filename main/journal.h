@@ -44,6 +44,18 @@ esp_err_t keyvalet_journal_append(keyvalet_event_type_t type, uint16_t flags,
 /* Preserve capture time and configuration revision instead of dequeue time. */
 esp_err_t keyvalet_journal_append_observed(keyvalet_event_type_t,uint16_t,uint32_t,
     uint64_t uptime_ms,int64_t utc,bool utc_valid,uint64_t revision);
+/* Best-effort, zero-wait telemetry. Task context only (including esp_timer
+ * callbacks); never writes flash or waits for the journal/output gate. */
+bool keyvalet_journal_post_record(const keyvalet_journal_record_t *);
+esp_err_t keyvalet_journal_start_telemetry(void);
+void keyvalet_journal_post(keyvalet_event_type_t,uint16_t flags,uint32_t detail,
+    uint64_t context,uint32_t value);
+/* Full 1..63-byte printable operation ID in ordered 12-byte fragments.
+ * Reference is boot-local, never wraps; zero means no usable attribution. */
+uint32_t keyvalet_journal_operation(const char *operation_id);
+/* Coalesced state families 4..7: at most one record/family/30 seconds.
+ * Includes cumulative transition count; intermediate states may be coalesced. */
+void keyvalet_journal_state(keyvalet_event_type_t,uint32_t state,uint32_t value);
 void keyvalet_journal_capture_lost(bool queue_overflow);
 esp_err_t keyvalet_journal_flush_loss(void);
 /* ADMIN migration verifier must authorize this exact whole

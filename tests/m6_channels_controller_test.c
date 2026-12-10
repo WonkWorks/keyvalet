@@ -7,8 +7,10 @@
 #undef main
 static unsigned lost_queue,lost_append,policy,verified;
 static keyvalet_lifecycle_t lc;
-void keyvalet_admin_usb_button_release(uint32_t held){(void)held;}
-bool keyvalet_admin_usb_physical_armed(void){return false;}
+static bool confirmation_armed;
+static uint32_t confirmation_held;
+void keyvalet_admin_usb_button_release(uint32_t held){confirmation_held=held;}
+bool keyvalet_admin_usb_physical_armed(void){return confirmation_armed;}
 bool keyvalet_settings_healthy(void){return settings_health;}
 bool keyvalet_time_get_utc(int64_t *utc){*utc=1800000000;return true;}
 bool keyvalet_security_lifecycle_get(keyvalet_lifecycle_t *out){*out=lc;return true;}
@@ -38,7 +40,12 @@ int main(void){
     assert(keyvalet_device_configure(&op,NULL,NULL)!=ESP_OK);assert(keyvalet_device_configure(&op,verify,NULL)!=ESP_OK);
     assert(keyvalet_device_configure(&op,verify,&op)==ESP_OK&&verified==1&&configuration.revision==2);
     assert(keyvalet_device_unlock_reserve(0,false,0)!=ESP_OK); /* unknown */
-    paired_sensor_state(0,true,true,now_ms());assert(keyvalet_device_unlock_reserve(0,false,0)!=ESP_OK);assert(!s_reminder_deadline[0]&&!s_status.sensor_alarm_active[0]);
+    paired_sensor_state(0,true,true,now_ms());assert(keyvalet_device_unlock_reserve(0,false,0)!=ESP_OK);assert(!s_reminder_deadline[0]&&s_status.sensor_alarm_active[0]);
+    confirmation_armed=true;button_state(true,false,now_ms());advance(6000);
+    update_timers(now_ms());button_state(false,false,now_ms());
+    assert(confirmation_held==6000&&!s_status.sensor_alarm_silenced[0]&&!s_alarm_ack.used[0]);
+    button_state(true,false,now_ms());confirmation_armed=false;advance(100);
+    button_state(false,false,now_ms());assert(!s_status.sensor_alarm_silenced[0]);
     paired_sensor_state(0,false,false,now_ms());assert(keyvalet_device_unlock_reserve(0,false,0)==ESP_OK);
     /* Disabling cancels an unstarted reservation, clears timers and alarms. */
     op=operation();op.settings.lock_enabled[0]=false;op.settings.sensor_enabled[0]=false;op.settings.sensor_monitoring_enabled[0]=false;
@@ -59,9 +66,9 @@ int main(void){
     assert(keyvalet_device_configure(&op,verify,&op)==ESP_OK);advance(300);process_input(captured[0]);queued=0;
     assert(event_count==before+2&&events[event_count-1].type==KEYVALET_EVENT_SENSOR_OPEN&&events[event_count-1].uptime_ms==observed&&(events[event_count-1].flags&KEYVALET_EVENT_FLAG_DELAYED_CONFIG_BOUNDARY));
     assert(!s_status.sensor_known[2]&&!s_status.sensor_alarm_active[2]);sensor_observed(2,true,false,old_generation);assert(lost_queue==2);
-    /* Re-enable baseline never fabricates a transition or initial alarm. */
+    /* Re-enable OPEN is conservatively alarming, without fabricated edge history. */
     op=operation();op.settings.sensor_enabled[2]=true;op.settings.sensor_monitoring_enabled[2]=true;assert(keyvalet_device_configure(&op,verify,&op)==ESP_OK);before=event_count;
-    sensor_observed(2,true,true,s_input_generation);process_input(captured[0]);assert(s_status.sensor_known[2]&&s_status.sensor_open[2]&&!s_status.sensor_alarm_active[2]&&event_count==before);
+    sensor_observed(2,true,true,s_input_generation);process_input(captured[0]);assert(s_status.sensor_known[2]&&s_status.sensor_open[2]&&s_status.sensor_alarm_active[2]&&event_count==before);
     /* Final commit independently rechecks disabled / required known-closed. */
     queued=0;op=operation();op.settings.lock_sensor_required[0]=true;op.settings.sensor_enabled[0]=true;assert(keyvalet_device_configure(&op,verify,&op)==ESP_OK);paired_sensor_state(0,false,true,now_ms());assert(keyvalet_device_unlock_reserve(0,false,0)==ESP_OK);
     s_settings.sensor_enabled[0]=false;assert(keyvalet_device_unlock_commit(0)!=ESP_OK);s_settings.sensor_enabled[0]=true;s_status.sensor_known[0]=false;assert(keyvalet_device_unlock_commit(0)!=ESP_OK);s_status.sensor_known[0]=true;s_settings.lock_enabled[0]=false;assert(keyvalet_device_unlock_commit(0)!=ESP_OK&&!gpio[10]);

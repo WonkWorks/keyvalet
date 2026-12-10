@@ -85,7 +85,7 @@ int main(void)
     assert(keyvalet_button_release_action(false, false, true, true) ==
            KEYVALET_BUTTON_ACTION_NONE);
     assert(keyvalet_button_release_action(false, false, false, false) ==
-           KEYVALET_BUTTON_ACTION_ANNOUNCE_IP);
+           KEYVALET_BUTTON_ACTION_NONE);
     assert(keyvalet_button_release_action(true, false, false, true) ==
            KEYVALET_BUTTON_ACTION_RESTART);
     puts("control logic tests passed");

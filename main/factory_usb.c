@@ -20,11 +20,12 @@
 #include "freertos/semphr.h"
 #include "mbedtls/sha256.h"
 #include "sdkconfig.h"
+#include "release_device.h"
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 
-/* Public package capability; RELEASED is reserved, never accepted here. */
+/* Fresh commissioning remains absent-trust only; release adds an exact target. */
 const volatile uint8_t keyvalet_factory_capability[16] __attribute__((used)) =
     {'K','V','M','6','F','R','E','S','H',1,1,2,0,0,0,0};
 static SemaphoreHandle_t s_lock;
@@ -79,7 +80,7 @@ static bool startup_status(const uint8_t nonce[32]){
     keyvalet_trust_storage_t trust=keyvalet_security_trust_storage();
     const char *classification=trust==KEYVALET_TRUST_EMPTY?"FRESH":
         trust==KEYVALET_TRUST_M5_IMPORT_REQUIRED?"LEGACY_INELIGIBLE":
-        trust==KEYVALET_TRUST_LIFECYCLE&&lifecycle?(lc.state==KEYVALET_LC_DEAUTHORIZED?"RELEASED":"ENROLLED"):"INVALID";
+        trust==KEYVALET_TRUST_LIFECYCLE&&lifecycle?(lc.state==KEYVALET_LC_DEAUTHORIZED?"DEAUTHORIZED":"ENROLLED"):"INVALID";
     if(!keyvalet_readiness_service_boot(boot))return false;
     keyvalet_admin_hex(nonce,32,nh);keyvalet_admin_hex(image_ok?image:(uint8_t[32]){0},32,ih);
     keyvalet_admin_hex(lc.active_fingerprint,32,fp);keyvalet_admin_hex(lc.installation,32,installation);keyvalet_admin_hex(lc.lifecycle_epoch,16,epoch);
@@ -117,7 +118,13 @@ static bool bindings(bool check_security){
     keyvalet_tls_public_status_t tls={0};char boot[33];
     keyvalet_lock_status_t outputs={0};keyvalet_journal_stats_t journal={0};
     keyvalet_network_status_t network={0};
-    if((check_security&&(!keyvalet_security_is_available()||keyvalet_security_trust_storage()!=KEYVALET_TRUST_EMPTY))||
+    bool trust_ok=true;
+    if(check_security){
+        keyvalet_lifecycle_t current;
+        trust_ok=keyvalet_security_is_available()&&(keyvalet_security_trust_storage()==KEYVALET_TRUST_EMPTY||
+            (keyvalet_release_fresh_bound()&&keyvalet_security_lifecycle_get(&current)&&keyvalet_release_target(&current)));
+    }
+    if(!trust_ok||
        !keyvalet_bootstrap_local_health_confirmed()||!keyvalet_settings_healthy()||!keyvalet_maintenance_healthy()||!keyvalet_bootstrap_pair_validated()||
        keyvalet_lock_status_get(&outputs)!=ESP_OK||outputs.active[0]||outputs.active[1]||
        outputs.phase!=KEYVALET_LOCK_PHASE_READY||keyvalet_journal_get_stats(&journal)!=ESP_OK||journal.health==KEYVALET_JOURNAL_UNAVAILABLE||
@@ -146,6 +153,8 @@ static bool arm(keyvalet_tls_usb_reply_t reply){
     memcpy(s_proposed.transition,s_request+TRANSITION,16);s_proposed.state=KEYVALET_LC_ENROLLED;
     s_proposed.authority_epoch=s_proposed.policy_revision=1;
     if(!keyvalet_lifecycle_encode(&s_proposed,encoded)||!keyvalet_readiness_service_boot(s_boot)||!bindings(true)||
+       !keyvalet_release_target(&s_proposed)||
+       !keyvalet_release_fresh_bindings(s_request+SPKI,s_request+LEAF,digest)||
        keyvalet_admin_usb_physical_armed()||!keyvalet_admin_usb_bootstrap_arm())return false;
     s_armed=true;esp_fill_random(s_nonce,sizeof(s_nonce));s_deadline=esp_timer_get_time()+60000000;
     char nonce[65];keyvalet_admin_hex(s_nonce,32,nonce);
@@ -160,7 +169,11 @@ static bool proof(const uint8_t signature[64],keyvalet_tls_usb_reply_t reply){
        !keyvalet_admin_signature(s_proposed.active_key,canonical,sig))return false;
     /* Any attempt at persistence is terminal for mutations this boot. */
     atomic_store(&s_reboot,true);
-    esp_err_t e=keyvalet_security_create_lifecycle(&s_proposed,authorize,NULL);
+    uint8_t request_hash[32];
+    esp_err_t e=mbedtls_sha256(s_request,sizeof(s_request),request_hash,0)?ESP_FAIL:
+        keyvalet_release_fresh_intent(&s_proposed,s_request+SPKI,s_request+LEAF,request_hash);
+    if(e==ESP_OK)e=keyvalet_security_create_lifecycle(&s_proposed,authorize,NULL);
+    keyvalet_journal_post(KEYVALET_EVENT_LIFECYCLE_TRANSITION,0,1,0,e==ESP_OK?1:2);
     const char *items[]={e==ESP_OK?"APPLIED_REBOOT_REQUIRED":"UNCERTAIN_REBOOT_AND_RECONCILE"};reply(items,1);return true;
 }
 #endif
@@ -181,7 +194,9 @@ bool keyvalet_factory_usb_handle(const uint8_t *body,size_t length,keyvalet_tls_
 #ifndef CONFIG_KEYVALET_RECOVERY_ONLY
     else if(body[0]==1&&length==35&&!atomic_load(&s_reboot)&&!atomic_load(&s_busy)&&
             body[1]==(sizeof(s_request)&255)&&body[2]==(sizeof(s_request)>>8)){
-        if(keyvalet_security_trust_storage()==KEYVALET_TRUST_EMPTY){clear();memcpy(s_transfer_hash,body+3,32);s_deadline=esp_timer_get_time()+30000000;atomic_store(&s_busy,true);ok=true;}
+        keyvalet_lifecycle_t current;
+        if(keyvalet_security_trust_storage()==KEYVALET_TRUST_EMPTY||
+           (keyvalet_release_fresh_bound()&&keyvalet_security_lifecycle_get(&current)&&keyvalet_release_target(&current))){clear();memcpy(s_transfer_hash,body+3,32);s_deadline=esp_timer_get_time()+30000000;atomic_store(&s_busy,true);ok=true;}
     }else if(body[0]==2&&length>3&&length<=223&&s_deadline&&!s_armed){
         size_t offset=body[1]|((size_t)body[2]<<8),n=length-3;
         if(offset==s_used&&n<=sizeof(s_request)-s_used){memcpy(s_request+s_used,body+3,n);s_used+=n;ok=true;}else clear();

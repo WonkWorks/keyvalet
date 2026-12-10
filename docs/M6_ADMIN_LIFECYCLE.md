@@ -13,6 +13,12 @@ permission to enable, rotate, deauthorize, flash, publish or connect to hardware
 Both M6 variants retain the hard lock-actuation inhibit. P2D3 operational lock
 commands are not implemented. TowneCore remains unchanged.
 
+The appended action **16 `RELEASE_DEVICE`** is specified normatively in
+[V07_RELEASE_DEVICE.md](V07_RELEASE_DEVICE.md): exact 104-byte payload, fixed
+profile/image-set digests, current-authority recovery USB intent 4 plus physical
+confirmation, durable early-boot retirement, bounded cleanup/evidence and
+new-key same-UID FRESH adoption. It is **not** DEAUTHORIZE or a WSS reset.
+
 ## Security boundary and framing
 
 ADMIN-V1 is independent of READINESS-V1. A READY browser is not an administrator;
@@ -296,7 +302,7 @@ for fresh, minimal LAN tombstone evidence after session loss or reboot. It grant
 no administrative authority and does not retrieve historical receipts.
 
 Normal firmware exposes capability status but rejects recovery mutations.
-Recovery firmware supports only explicit verify/rotate/offboard intents. No LAN
+Recovery firmware supports explicit verify/rotate/offboard/release intents. No LAN
 frame can arm this USB state. Existing 0x82 TLS commissioning is unchanged.
 
 Decoded body actions (existing outer Improv checksum/length framing applies):
@@ -304,7 +310,7 @@ Decoded body actions (existing outer Improv checksum/length framing applies):
 | Action | Exact body |
 | --- | --- |
 | 0 | One byte: public capability/UID/recovery-mode status |
-| 1 | 56 bytes: action, version 1, intent (1 verify / 2 rotate / 3 offboard), exact 21-byte UID, nonzero backend nonce32 |
+| 1 | 56 bytes: action, version 1, intent (1 verify / 2 rotate / 3 offboard / 4 release), exact 21-byte UID, nonzero backend nonce32 |
 | 2 | 35 bytes: action, u16 total JSON bytes, SHA-25632 |
 | 3 | 4–103 bytes: action, u16 exact next offset, 1–100 data bytes |
 | 4 | One byte: validate complete digest/JSON and execute the bounded ADMIN message |
@@ -316,7 +322,7 @@ and explicit intent. It returns boot/session identity with a fixed 60-second
 ceremony deadline. The backend nonce must match subsequent begin payloads.
 Proofs still require current-authority ADMIN signatures; successor commit also
 requires its distinct possession proof. Mutation additionally requires a physical
-button hold of at least five seconds **released before ten seconds**, valid for
+button hold begun after arming, of at least five seconds **released before ten seconds**, valid for
 15 seconds and consumed on a proof attempt. Ten-second reboot priority remains.
 Controller observations only set atomic confirmation evidence, avoiding reverse
 lock ordering against USB/administrative maintenance. Partial transfers, wrong

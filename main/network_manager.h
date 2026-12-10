@@ -58,7 +58,6 @@ typedef void (*keyvalet_network_connection_callback_t)(bool connected, void *con
 esp_err_t keyvalet_network_manager_start(
     keyvalet_network_connection_callback_t callback, void *context);
 esp_err_t keyvalet_network_status_get(keyvalet_network_status_t *status);
-esp_err_t keyvalet_network_last_ipv4_octet(uint8_t *octet);
 const char *keyvalet_network_device_id(void);
 void keyvalet_network_set_provision_callback(keyvalet_network_provision_callback_t callback);
 esp_err_t keyvalet_network_scan(void);

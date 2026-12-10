@@ -15,6 +15,13 @@ static int64_t utc, micros;
 static bool connected = true, clock_valid = true;
 static char answer[1024];
 static unsigned flash_depth;
+extern keyvalet_journal_record_t test_telemetry[1024];
+extern unsigned test_telemetry_count;
+unsigned test_event_count(unsigned type,unsigned detail){
+    unsigned n=0;for(unsigned i=0;i<test_telemetry_count;i++)
+        if((unsigned)test_telemetry[i].type==type&&test_telemetry[i].detail==detail)n++;
+    return n;
+}
 
 SemaphoreHandle_t xSemaphoreCreateMutex(void)
 { SemaphoreHandle_t lock = malloc(sizeof(*lock)); assert(lock && !pthread_mutex_init(lock, NULL)); return lock; }

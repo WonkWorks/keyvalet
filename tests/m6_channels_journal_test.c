@@ -17,7 +17,8 @@ int64_t esp_timer_get_time(void){return clock_us;}
 void vTaskDelay(unsigned t){clock_us+=1000*t;}
 int xTaskCreate(void (*task)(void*),const char *n,unsigned st,void *arg,unsigned pr,void *h){(void)task;(void)n;(void)st;(void)arg;(void)pr;(void)h;return 1;}
 esp_err_t keyvalet_lock_flash_begin(void){return ESP_OK;}void keyvalet_lock_flash_end(void){}
-bool keyvalet_time_get_utc(int64_t *utc){*utc=1800000000;return true;}
+static bool valid_clock=true;
+bool keyvalet_time_get_utc(int64_t *utc){*utc=1800000000;return valid_clock;}
 bool keyvalet_security_lifecycle_get(keyvalet_lifecycle_t *lc){*lc=identity;return true;}
 const esp_partition_t *esp_partition_find_first(int type,esp_partition_subtype_t sub,const char *label){(void)type;(void)sub;assert(!strcmp(label,"journal"));return &partition;}
 esp_err_t esp_partition_read(const esp_partition_t *p,size_t off,void *out,size_t n){assert(p==&partition&&off+n<=sizeof(flash));memcpy(out,flash+off,n);return ESP_OK;}

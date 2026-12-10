@@ -21,6 +21,7 @@
 #include "admin_usb.h"
 #include "bootstrap_usb.h"
 #include "factory_usb.h"
+#include "release_device.h"
 #ifdef CONFIG_KEYVALET_DIAGNOSTICS
 #include "diagnostic_console.h"
 #endif
@@ -95,6 +96,10 @@ static void factory_reply(const char *const *strings,size_t count)
 {
     result(KEYVALET_FACTORY_USB_RPC,strings,count);
 }
+static void release_reply(const char *const *strings,size_t count)
+{
+    result(KEYVALET_RELEASE_USB_RPC,strings,count);
+}
 #endif
 
 static void network_result(keyvalet_network_provision_event_t event,
@@ -126,6 +131,16 @@ static void handle_improv(const uint8_t *bytes)
     }
     const uint8_t command = payload[0];
 #ifdef CONFIG_KEYVALET_FOUNDATION
+    if(command==KEYVALET_RELEASE_USB_RPC){if(!keyvalet_release_usb(payload+2,length-2,release_reply))single_byte(2,1);return;}
+    if(keyvalet_release_blocked()){
+        /* No legacy/bootstrap/admin/diagnostic bypass. Only the newly bound
+         * ADOPTING target may provision new Wi-Fi/TLS and perform FRESH. */
+        bool adopting=keyvalet_release_adopting()&&!keyvalet_release_restricted_boot();
+        if(!adopting||!(command==1||command==2||command==3||command==4||command==7||
+           command==KEYVALET_CURRENT_NETWORK_RPC||command==KEYVALET_TLS_USB_RPC||command==KEYVALET_FACTORY_USB_RPC)){
+            single_byte(2,1);return;
+        }
+    }
     if(command==KEYVALET_FACTORY_USB_RPC){if(!keyvalet_factory_usb_handle(payload+2,length-2,factory_reply))single_byte(2,1);return;}
     if(keyvalet_factory_usb_mutation_blocked()){
         /* During commissioning/after uncertain persistence, only bounded reads. */
@@ -247,7 +262,8 @@ static void usb_task(void *context)
         if (byte == '\r') continue;
         if (byte == '\n') {
             if (!discard_line && length) {
-                line[length] = 0; keyvalet_diagnostic_console_handle(line);
+                line[length] = 0;
+                if(!keyvalet_release_blocked())keyvalet_diagnostic_console_handle(line);
             }
             length = 0; discard_line = false; line_start = true;
         } else if (line_start && byte != 'K') { discard_line = true; line_start = false; }

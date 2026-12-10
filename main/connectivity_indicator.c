@@ -22,26 +22,32 @@ static bool s_wifi_has_connected;
 static void indicator_task(void *context)
 {
     (void)context;
-    unsigned phase = 0;
+    int64_t next_connectivity = 0;
     const int64_t fault_indication_start =
         esp_timer_get_time() + INITIAL_WIFI_GRACE_US;
     while (true) {
-        bool wifi_connected;
-        bool wifi_has_connected;
-        size_t client_count;
-        xSemaphoreTake(s_lock, portMAX_DELAY);
-        wifi_connected = s_wifi_connected;
-        wifi_has_connected = s_wifi_has_connected;
-        xSemaphoreGive(s_lock);
-        client_count = keyvalet_readiness_service_count();
-        const bool on = keyvalet_connectivity_led_on(wifi_connected,wifi_has_connected,
-            esp_timer_get_time()>=fault_indication_start,client_count,phase);
-        const esp_err_t result = keyvalet_status_led_set_automatic(s_profile, on);
-        if (result != ESP_OK && result != ESP_ERR_INVALID_STATE) {
-            ESP_LOGW(TAG, "Unable to update connectivity LED: %s", esp_err_to_name(result));
+        int64_t now = esp_timer_get_time();
+        if (now >= next_connectivity) {
+            next_connectivity = now + 250000;
+            bool wifi_connected;
+            bool wifi_has_connected;
+            size_t client_count;
+            xSemaphoreTake(s_lock, portMAX_DELAY);
+            wifi_connected = s_wifi_connected;
+            wifi_has_connected = s_wifi_has_connected;
+            xSemaphoreGive(s_lock);
+            client_count = keyvalet_readiness_service_count();
+            const bool on = keyvalet_connectivity_led_on(wifi_connected,wifi_has_connected,
+                now>=fault_indication_start,client_count,(unsigned)(now/250000)%8U);
+            const esp_err_t result = keyvalet_status_led_set_automatic(s_profile, on);
+            if (result != ESP_OK && result != ESP_ERR_INVALID_STATE) {
+                ESP_LOGW(TAG, "Unable to update connectivity LED: %s", esp_err_to_name(result));
+            }
         }
-        phase = (phase + 1U) % 8U;
-        vTaskDelay(pdMS_TO_TICKS(250));
+        /* Animation at 40 Hz, but keep READINESS hashing/lease refresh at the
+         * original 4 Hz. Rendering never performs security work. */
+        keyvalet_status_led_tick();
+        vTaskDelay(pdMS_TO_TICKS(25));
     }
 }
 esp_err_t keyvalet_connectivity_indicator_start(

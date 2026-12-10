@@ -105,8 +105,8 @@ keyvalet_button_action_t keyvalet_button_release_action(
     bool pairing_active)
 {
     if (restart_hold) return KEYVALET_BUTTON_ACTION_RESTART;
-    if (alarm_active) return KEYVALET_BUTTON_ACTION_SILENCE_ALARM;
     if (pairing_hold) return KEYVALET_BUTTON_ACTION_NONE;
+    if (alarm_active) return KEYVALET_BUTTON_ACTION_SILENCE_ALARM;
     if (pairing_active) return KEYVALET_BUTTON_ACTION_CANCEL_PAIRING;
-    return KEYVALET_BUTTON_ACTION_ANNOUNCE_IP;
+    return KEYVALET_BUTTON_ACTION_NONE;
 }

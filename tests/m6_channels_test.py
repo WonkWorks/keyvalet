@@ -13,14 +13,14 @@ with tempfile.TemporaryDirectory(prefix='keyvalet-m6-channels-') as tmp:
         ('journal',['tests/m6_channels_journal_test.c','main/journal_ring.c','main/journal_history.c','main/journal_format.c','main/journal_sync.c','main/journal_sync_contract.c','main/admin_contract.c','main/settings_format.c','main/protocol_json.c','main/replay_record.c','main/replay_window.c']),
         ('admin',['tests/m6_channels_admin_test.c','main/admin_contract.c','main/protocol_json.c','main/settings_format.c','main/replay_record.c','main/replay_window.c']),
         ('inputs',['tests/m6_channels_inputs_test.c','main/sensor_debounce.c']),
-        ('controller',['tests/m6_channels_controller_test.c','main/lock_arbiter.c','main/control_logic.c','main/unlock_contract.c','main/admin_contract.c','main/protocol_json.c','main/settings_format.c','main/replay_record.c','main/replay_window.c']),
+        ('controller',['tests/m6_channels_controller_test.c','main/led_feedback.c','main/alarm_ack.c','main/lock_arbiter.c','main/control_logic.c','main/unlock_contract.c','main/admin_contract.c','main/protocol_json.c','main/settings_format.c','main/replay_record.c','main/replay_window.c']),
     ]:
         binary=Path(tmp)/name
         command=['cc','-std=c11','-D_GNU_SOURCE','-DCONFIG_KEYVALET_FOUNDATION=1',
             '-Wall','-Wextra','-Werror','-Wno-sign-compare','-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
             '-I'+str(ROOT/'tests/host_stubs'),'-I'+str(ROOT/'main'),
             '-I'+str(IDF/'components/json/cJSON'),'-I'+str(IDF/'components/mbedtls/mbedtls/include'),
-            *[str(ROOT/s) for s in sources],str(IDF/'components/json/cJSON/cJSON.c'),
+            *[str(ROOT/s) for s in sources],str(ROOT/'tests/event_log_stub.c'),str(IDF/'components/json/cJSON/cJSON.c'),
             *libraries('mbedcrypto'),'-lpthread','-o',str(binary)]
         if name=='controller':
             # Controller policy must be exercised past its global test stub;

@@ -15,6 +15,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "freertos/queue.h"
 #include "hardware_io.h"
 #include "journal_ring.h"
 #include "journal_sync_contract.h"
@@ -33,6 +34,72 @@ static bool s_heartbeat_started;
 static uint64_t s_max_append_us, s_max_erase_us;
 static keyvalet_journal_commit_listener_t s_commit_listener;
 static void *s_commit_listener_context;
+static QueueHandle_t s_telemetry;
+static atomic_uint s_operation_reference;
+static struct {uint32_t state,value,changes;} s_state_events[5];
+static portMUX_TYPE s_state_mux=portMUX_INITIALIZER_UNLOCKED;
+void keyvalet_journal_state(keyvalet_event_type_t type,uint32_t state,uint32_t value)
+{
+    if((type<KEYVALET_EVENT_NETWORK_STATE||type>KEYVALET_EVENT_HEALTH_STATE)&&type!=KEYVALET_EVENT_SECURITY_SUMMARY)return;
+    unsigned i=type==KEYVALET_EVENT_SECURITY_SUMMARY?4:(unsigned)(type-KEYVALET_EVENT_NETWORK_STATE);
+    portENTER_CRITICAL(&s_state_mux);
+    s_state_events[i].value=value;s_state_events[i].state=state;
+    if(s_state_events[i].changes!=UINT32_MAX)++s_state_events[i].changes;
+    portEXIT_CRITICAL(&s_state_mux);
+}
+static void telemetry_task(void *unused);
+esp_err_t keyvalet_journal_start_telemetry(void)
+{
+    if(!s_partition||s_telemetry)return ESP_ERR_INVALID_STATE;
+    s_telemetry=xQueueCreate(32,sizeof(keyvalet_journal_record_t));
+    if(!s_telemetry)return ESP_ERR_NO_MEM;
+    if(xTaskCreate(telemetry_task,"event_journal",4096,NULL,3,NULL)!=pdPASS){
+        /* Never publish a queue without a consumer. */
+        vQueueDelete(s_telemetry);s_telemetry=NULL;return ESP_ERR_NO_MEM;
+    }
+    return ESP_OK;
+}
+
+bool keyvalet_journal_post_record(const keyvalet_journal_record_t *record)
+{
+    if (!record || !s_telemetry || xQueueSend(s_telemetry,record,0)!=pdTRUE) {
+        keyvalet_journal_capture_lost(true);
+        return false;
+    }
+    return true;
+}
+void keyvalet_journal_post(keyvalet_event_type_t type,uint16_t flags,
+    uint32_t detail,uint64_t context,uint32_t value)
+{
+    keyvalet_journal_record_t r={.type=type,.flags=flags,.detail=detail,
+        .uptime_ms=(uint64_t)esp_timer_get_time()/1000};
+    if(keyvalet_time_get_utc(&r.wall_time_s))r.flags|=KEYVALET_EVENT_FLAG_WALL_TIME_VALID;
+    else r.wall_time_s=0;
+    for(unsigned i=0;i<8;i++)r.metadata[i]=(uint8_t)(context>>(8*i));
+    for(unsigned i=0;i<4;i++)r.metadata[8+i]=(uint8_t)(value>>(8*i));
+    (void)keyvalet_journal_post_record(&r);
+}
+uint32_t keyvalet_journal_operation(const char *id)
+{
+    if(!id)return 0;
+    size_t n=strnlen(id,64);
+    if(!n||n>63)return 0;
+    for(size_t i=0;i<n;i++)if((unsigned char)id[i]<33||(unsigned char)id[i]>126)return 0;
+    unsigned ref=atomic_load(&s_operation_reference);
+    do { if(ref==UINT32_MAX)return 0; }
+    while(!atomic_compare_exchange_weak(&s_operation_reference,&ref,ref+1));
+    ++ref;
+    for(size_t at=0;at<n;at+=12){
+        keyvalet_journal_record_t r={.type=KEYVALET_EVENT_OPERATION_ID,.detail=ref,
+            .flags=(uint16_t)(((at/12)<<8)|(n<<1)),.uptime_ms=(uint64_t)esp_timer_get_time()/1000};
+        size_t take=n-at;if(take>12)take=12;
+        memcpy(r.metadata,id+at,take);
+        if(keyvalet_time_get_utc(&r.wall_time_s))r.flags|=KEYVALET_EVENT_FLAG_WALL_TIME_VALID;
+        else r.wall_time_s=0;
+        if(!keyvalet_journal_post_record(&r))return 0;
+    }
+    return ref;
+}
 #ifdef CONFIG_KEYVALET_FOUNDATION
 static keyvalet_history_t s_history;
 static bool s_history_healthy;
@@ -166,6 +233,56 @@ esp_err_t keyvalet_journal_append(keyvalet_event_type_t type, uint16_t flags,
 {
     int64_t utc=0;bool valid=keyvalet_time_get_utc(&utc);
     return keyvalet_journal_append_observed(type,flags,detail,uptime_ms(),utc,valid,0);
+}
+/* The sole asynchronous consumer uses the same commit/CRC/readback path as
+ * mandatory evidence, preserving arbitrary public metadata without re-encoding. */
+static void telemetry_commit(keyvalet_journal_record_t *r)
+{
+        xSemaphoreTake(s_lock,portMAX_DELAY);
+        bool ok=false;
+        if(keyvalet_lock_flash_begin()==ESP_OK){
+            int64_t start=esp_timer_get_time();
+            ok=keyvalet_journal_ring_append(&s_ring,r);
+            uint64_t elapsed=(uint64_t)(esp_timer_get_time()-start);
+            if(elapsed>s_max_append_us)s_max_append_us=elapsed;
+            keyvalet_lock_flash_end();
+        }
+        keyvalet_journal_commit_listener_t listener=s_commit_listener;
+        void *context=s_commit_listener_context;
+        xSemaphoreGive(s_lock);
+        if(!ok)keyvalet_journal_capture_lost(false);
+        else if(listener)listener(r,context);
+}
+static void telemetry_poll(uint64_t now)
+{
+      static uint32_t summarized[5];static uint64_t last[5];
+      static unsigned prior_health=UINT32_MAX;
+      xSemaphoreTake(s_lock,portMAX_DELAY);
+      unsigned health=s_ring.failed?0:1;
+#ifdef CONFIG_KEYVALET_FOUNDATION
+      if(!s_history_healthy)health|=2;
+      if(s_history.degraded)health|=4;
+#endif
+      xSemaphoreGive(s_lock);
+      if(health!=prior_health){prior_health=health;keyvalet_journal_state(KEYVALET_EVENT_HEALTH_STATE,health,0);}
+      for(unsigned i=0;i<5;i++){
+        portENTER_CRITICAL(&s_state_mux);
+        unsigned changes=s_state_events[i].changes,state=s_state_events[i].state,value=s_state_events[i].value;
+        portEXIT_CRITICAL(&s_state_mux);
+        if(changes!=summarized[i]&&(!last[i]||now-last[i]>=30000)){
+            keyvalet_journal_post(i==4?KEYVALET_EVENT_SECURITY_SUMMARY:(keyvalet_event_type_t)(KEYVALET_EVENT_NETWORK_STATE+i),
+                changes-summarized[i]>1?0x100:0,state,changes,value);
+            summarized[i]=changes;last[i]=now;
+        }
+      }
+}
+static void telemetry_task(void *unused)
+{
+    (void)unused;keyvalet_journal_record_t r;
+    for(;;){
+        if(xQueueReceive(s_telemetry,&r,pdMS_TO_TICKS(1000))==pdTRUE)telemetry_commit(&r);
+        telemetry_poll((uint64_t)esp_timer_get_time()/1000);
+    }
 }
 esp_err_t keyvalet_journal_append_observed(keyvalet_event_type_t type,uint16_t flags,uint32_t detail,
     uint64_t observed_ms,int64_t utc,bool valid,uint64_t revision)

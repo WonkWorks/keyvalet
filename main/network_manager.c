@@ -18,6 +18,7 @@
 #include "time_sync.h"
 #include "nvs.h"
 #include "sdkconfig.h"
+#include "journal.h"
 
 #define CANDIDATE_TIMEOUT_MS 30000LL
 #define SCAN_TIMEOUT_MS 10000LL
@@ -76,6 +77,7 @@ static void disconnected(void)
     s_status.ssid[0] = 0; s_status.rssi_valid = false;
     xSemaphoreGive(s_lock);
     if (changed && s_connection_callback) s_connection_callback(false, s_connection_context);
+    if(changed)keyvalet_journal_state(KEYVALET_EVENT_NETWORK_STATE,0,0);
 }
 
 static void schedule_reconnect(void)
@@ -262,6 +264,7 @@ static void connected(const esp_ip4_addr_t *ip, unsigned generation)
     } else if (!s_have_saved) return;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     const bool changed = !s_status.connected;
+    char previous_ip[KEYVALET_IPV4_TEXT_MAX];memcpy(previous_ip,s_status.ip_address,sizeof(previous_ip));
     s_status.connected = true;
     snprintf(s_status.ip_address, sizeof(s_status.ip_address), IPSTR, IP2STR(ip));
     snprintf(s_status.ssid, sizeof(s_status.ssid), "%s", s_saved.ssid);
@@ -269,6 +272,8 @@ static void connected(const esp_ip4_addr_t *ip, unsigned generation)
     atomic_store(&s_accepted_generation, generation);
     xSemaphoreGive(s_lock);
     s_connecting = false; s_reconnect_at = 0; s_backoff_ms = 1000;
+    if(changed||strcmp(previous_ip,s_status.ip_address))
+        keyvalet_journal_state(KEYVALET_EVENT_NETWORK_STATE,1,ip->addr);
     if (changed && s_connection_callback) s_connection_callback(true, s_connection_context);
 }
 
@@ -454,15 +459,6 @@ esp_err_t keyvalet_network_status_get(keyvalet_network_status_t *status)
 }
 
 const char *keyvalet_network_device_id(void) { return s_device_id; }
-
-esp_err_t keyvalet_network_last_ipv4_octet(uint8_t *octet)
-{
-    keyvalet_network_status_t status;
-    if (!octet || keyvalet_network_status_get(&status) != ESP_OK || !status.connected) return ESP_ERR_INVALID_STATE;
-    unsigned a, b, c, d;
-    if (sscanf(status.ip_address, "%u.%u.%u.%u", &a, &b, &c, &d) != 4) return ESP_ERR_INVALID_STATE;
-    *octet = (uint8_t)d; return ESP_OK;
-}
 
 void keyvalet_network_set_provision_callback(keyvalet_network_provision_callback_t callback)
 {

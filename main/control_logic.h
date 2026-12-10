@@ -26,7 +26,6 @@ typedef enum {
     KEYVALET_BUTTON_ACTION_RESTART,
     KEYVALET_BUTTON_ACTION_SILENCE_ALARM,
     KEYVALET_BUTTON_ACTION_CANCEL_PAIRING,
-    KEYVALET_BUTTON_ACTION_ANNOUNCE_IP,
 } keyvalet_button_action_t;
 
 bool keyvalet_open_is_expected(int64_t open_time_ms, int64_t activation_time_ms);

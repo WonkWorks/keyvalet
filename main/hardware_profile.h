@@ -28,7 +28,6 @@ typedef struct {
     uint32_t startup_tone_gap_ms;
     uint32_t startup_tone_2_hz;
     uint32_t startup_tone_2_ms;
-    uint32_t alarm_silence_ms;
     uint32_t button_restart_hold_ms;
     uint32_t button_pairing_hold_ms;
     uint32_t alarm_tone_hz;

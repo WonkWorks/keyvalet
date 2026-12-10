@@ -45,6 +45,10 @@ static uint8_t table_bytes[3072];
 static uint8_t test_rpc=KEYVALET_BOOTSTRAP_USB_RPC;
 static bool tls_ok=true;
 static const char uid[]="keyvalet-001122abcdef";
+static keyvalet_led_feedback_t led_feedback;
+void keyvalet_status_led_confirm(keyvalet_led_confirmation_t state,uint32_t lifetime){
+ keyvalet_led_confirmation(&led_feedback,state,(uint32_t)(micros/1000),lifetime);
+}
 #define CHECK(x) do{if(!(x)){fprintf(stderr,"bootstrap USB line %d: %s\n",__LINE__,#x);abort();}disk->checks++;}while(0)
 SemaphoreHandle_t xSemaphoreCreateMutex(void){SemaphoreHandle_t m=malloc(sizeof(*m));assert(m&&!pthread_mutex_init(m,NULL));return m;}
 int xSemaphoreTake(SemaphoreHandle_t m,unsigned t){(void)t;return !pthread_mutex_lock(m);}

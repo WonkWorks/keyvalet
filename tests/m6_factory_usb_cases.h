@@ -1,4 +1,21 @@
 /* Included in the production USB/security fixture. No live keys or hardware. */
+/* Release platform persistence is faulted separately by release_device_test.c.
+ * These spies test its boundary with actual USB/FRESH/security/trust readback. */
+static bool release_model,release_bound,release_target_ok=true,release_intent_ok=true;
+static unsigned release_intent_calls;
+static uint8_t release_expected[512];
+bool keyvalet_release_blocked(void){return release_model;}
+bool keyvalet_release_adopting(void){return release_model;}
+bool keyvalet_release_fresh_bound(void){return release_model&&release_bound;}
+bool keyvalet_release_target(const keyvalet_lifecycle_t *state){
+ if(!release_model)return true;
+ uint8_t raw[512];return release_target_ok&&keyvalet_lifecycle_encode(state,raw)&&!memcmp(raw,release_expected,512);
+}
+esp_err_t keyvalet_release_fresh_intent(const keyvalet_lifecycle_t *state,const uint8_t spki[32],const uint8_t leaf[32],const uint8_t hash[32]){
+ if(!release_model)return ESP_OK;
+ CHECK(keyvalet_release_target(state)&&spki[0]==0x11&&leaf[0]==0x22&&hash[0]);
+ ++release_intent_calls;if(!release_intent_ok)return ESP_FAIL;release_bound=true;return ESP_OK;
+}
 static void fresh_request(uint8_t request[420]){
  memset(request,0,420);request[0]=request[1]=1;memcpy(request+2,uid,21);
  memset(request+23,3,32);memcpy(request+55,key,65);memcpy(request+120,fp,32);
@@ -39,8 +56,18 @@ static void factory_scenario(unsigned which){
  if(which==30){disk->size=104;memset(disk->trust,0,104);CHECK(keyvalet_security_init()!=ESP_OK);factory_status("INVALID");return;}
  if(which==31||which==32){keyvalet_lifecycle_t lc={0};memcpy(lc.uid,uid,22);memset(lc.installation,3,32);memset(lc.lifecycle_epoch,5,16);memset(lc.transition,5,16);lc.authority_epoch=lc.policy_revision=1;lc.state=which==31?KEYVALET_LC_ENROLLED:KEYVALET_LC_DEAUTHORIZED;
   if(which==31){memcpy(lc.active_key,key,65);memcpy(lc.active_fingerprint,fp,32);}CHECK(keyvalet_lifecycle_encode(&lc,disk->trust));disk->size=512;}
- setup();factory_status(which==31?"ENROLLED":which==32?"RELEASED":"FRESH");
+ setup();factory_status(which==31?"ENROLLED":which==32?"DEAUTHORIZED":"FRESH");
  uint8_t request[420],p[65];fresh_request(request);
+ if(which>=46){
+  release_model=true;release_target_ok=which!=46;release_intent_ok=which!=47;
+  keyvalet_lifecycle_t target={.state=KEYVALET_LC_ENROLLED,.authority_epoch=1,.policy_revision=1};
+  memcpy(target.uid,uid,22);memcpy(target.installation,request+23,32);memcpy(target.active_key,request+55,65);
+  memcpy(target.active_fingerprint,request+120,32);memcpy(target.lifecycle_epoch,request+388,16);memcpy(target.transition,request+404,16);
+  CHECK(keyvalet_lifecycle_encode(&target,release_expected));
+  if(which==49){memcpy(disk->trust,release_expected,512);disk->size=512;release_bound=true;
+   /* Resume a rebooted exact ADOPTING target, not a replacement trust path. */
+   s_lifecycle=target;s_lifecycle_loaded=s_enrolled=s_ready=true;s_trust_storage=KEYVALET_TRUST_LIFECYCLE;}
+ }
  if(which==39){uint8_t zero[33]={0};CHECK(!exchange(zero,33,0));CHECK(!disk->writes);return;}
  if(which==40||which==41||which==42){uint8_t start[35]={1,164,1};mbedtls_sha256(request,420,start+3,0);
 #ifdef CONFIG_KEYVALET_RECOVERY_ONLY
@@ -63,7 +90,7 @@ static void factory_scenario(unsigned which){
 #ifdef CONFIG_KEYVALET_RECOVERY_ONLY
  CHECK(!upload_fresh(request));CHECK(!disk->writes);return;
 #endif
- if((which>=1&&which<=19&&which!=4)||which==31||which==32){CHECK(!upload_fresh(request));CHECK(!disk->writes);return;}
+ if((which>=1&&which<=19&&which!=4)||which==31||which==32||which==46){CHECK(!upload_fresh(request));CHECK(!disk->writes);return;}
  CHECK(upload_fresh(request)&&answer_count==5&&!strcmp(answers[0],"CHALLENGE"));
  if(which==20){uint8_t start[35]={1,164,1};CHECK(!exchange(start,sizeof(start),0));}
  if(which==21){request[152]^=1;}
@@ -82,21 +109,22 @@ static void factory_scenario(unsigned which){
  if(which==36)tls_ok=false;
  if(which==37)image_ok=false;
  if(which==38){uint8_t block[2]={1,0};test_rpc=KEYVALET_TLS_USB_RPC;CHECK(!exchange(block,2,0));test_rpc=KEYVALET_FACTORY_USB_RPC;}
- bool expected=which==0||which==20||which==33||which==34||which==35||which==38;
+ bool expected=which==0||which==20||which==33||which==34||which==35||which==38||which==47||which==48||which==49;
  CHECK(exchange(p,which==45?64:sizeof(p),0)==expected);
- if(expected){CHECK(answer_count==1&&!strcmp(answers[0],which>=33&&which<=35?"UNCERTAIN_REBOOT_AND_RECONCILE":"APPLIED_REBOOT_REQUIRED"));memcpy(disk->old_proof,p,65);}
+ if(expected){CHECK(answer_count==1&&!strcmp(answers[0],(which>=33&&which<=35)||which==47?"UNCERTAIN_REBOOT_AND_RECONCILE":"APPLIED_REBOOT_REQUIRED"));memcpy(disk->old_proof,p,65);}
  CHECK(!exchange(p,sizeof(p),0));
  if(expected){CHECK(answer_count==0);CHECK(keyvalet_factory_usb_mutation_blocked());CHECK(!disk->selection);}
  else CHECK(!disk->writes);
+ if(which>=47){CHECK(release_intent_calls==1);if(which==47||which==49)CHECK(!disk->writes);else CHECK(disk->size==512&&!memcmp(disk->trust,release_expected,512));}
 }
 static int factory_main(void){
  FILE *file=fopen("releases/keyvalet-m11c-p0-closeout-be41564249ab/partition-table.bin","rb");CHECK(file);CHECK(fread(table_bytes,1,sizeof(table_bytes),file)==sizeof(table_bytes));fclose(file);
- for(unsigned which=0;which<=45;which++){
+ for(unsigned which=0;which<=49;which++){
   memset(disk,0,sizeof(*disk));pid_t child_pid=fork();CHECK(child_pid>=0);if(!child_pid){factory_scenario(which);_exit(0);}
   int status;CHECK(waitpid(child_pid,&status,0)==child_pid&&WIFEXITED(status)&&WEXITSTATUS(status)==0);
 #ifndef CONFIG_KEYVALET_RECOVERY_ONLY
   if(which==0||which==20||which==34||which==38){CHECK(disk->size==512);child_pid=fork();CHECK(child_pid>=0);if(!child_pid){test_rpc=KEYVALET_FACTORY_USB_RPC;setup();CHECK(!exchange(disk->old_proof,65,0));keyvalet_lifecycle_t lc;CHECK(keyvalet_security_lifecycle_get(&lc)&&!lc.enabled&&lc.authority_epoch==1&&lc.policy_revision==1&&!memcmp(lc.active_key,key,65));factory_status("ENROLLED");uint8_t request[420];fresh_request(request);CHECK(!upload_fresh(request));_exit(0);}CHECK(waitpid(child_pid,&status,0)==child_pid&&WIFEXITED(status)&&WEXITSTATUS(status)==0);}
 #endif
  }
- puts("M6 factory production USB: 46 scenarios passed");return 0;
+ puts("M6 factory production USB: 50 scenarios passed");return 0;
 }

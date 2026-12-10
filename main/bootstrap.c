@@ -6,6 +6,7 @@
 #include "esp_image_format.h"
 #include "mbedtls/sha256.h"
 #include <stdatomic.h>
+#include "journal.h"
 
 static atomic_bool s_local_health_confirmed;
 bool keyvalet_bootstrap_local_health_confirmed(void) { return atomic_load(&s_local_health_confirmed); }
@@ -16,7 +17,10 @@ bool keyvalet_trial_health_valid(const keyvalet_trial_health_t *h) {
 }
 esp_err_t keyvalet_trial_confirm(const keyvalet_trial_health_t *h) {
     s_local_health_confirmed=false;
-    if (!keyvalet_trial_health_valid(h)) return ESP_ERR_INVALID_STATE;
+    if (!keyvalet_trial_health_valid(h)) {
+        keyvalet_journal_post(KEYVALET_EVENT_MAINTENANCE_OUTCOME,0,0,0,2);
+        return ESP_ERR_INVALID_STATE;
+    }
 #ifdef CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE
     if (h->recovery !=
 #ifdef CONFIG_KEYVALET_RECOVERY_ONLY
@@ -34,6 +38,7 @@ esp_err_t keyvalet_trial_confirm(const keyvalet_trial_health_t *h) {
             esp_ota_get_state_partition(esp_ota_get_running_partition(),&state)==ESP_OK&&
             state==ESP_OTA_IMG_VALID;
         if(e==ESP_OK&&!s_local_health_confirmed)e=ESP_ERR_INVALID_STATE;
+        keyvalet_journal_post(KEYVALET_EVENT_MAINTENANCE_OUTCOME,0,1,0,e==ESP_OK?1:2);
         return e;
     }
 #ifdef CONFIG_KEYVALET_RECOVERY_ONLY

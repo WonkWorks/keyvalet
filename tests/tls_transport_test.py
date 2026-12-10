@@ -21,7 +21,7 @@ def check(code, name, temporary):
     executable = temporary / name
     subprocess.run(["cc", "-std=c11", "-D_GNU_SOURCE", "-Wall", "-Wextra", "-Werror",
                     "-Wno-unused-parameter", "-Wno-unused-variable", "-I" + str(ROOT / "tests/host_stubs"),
-                    str(source), "-o", str(executable)], check=True)
+                    "-I" + str(ROOT / "main"), str(source), "-o", str(executable)], check=True)
     subprocess.run([str(executable)], check=True)
 
 
@@ -170,6 +170,11 @@ int main(void){
 #include <sys/time.h>
 #include "esp_err.h"
 #define KEYVALET_EARLIEST_VALID_UTC 1767225600LL
+#include "journal.h"
+static unsigned clock_events;
+void keyvalet_journal_state(keyvalet_event_type_t type,uint32_t detail,uint32_t value){
+    assert(type==KEYVALET_EVENT_CLOCK_STATE && detail==1 && value==2);++clock_events;
+}
 static atomic_bool s_time_valid;
 static int failure;
 static unsigned writes;
@@ -181,6 +186,7 @@ int main(void){
     assert(keyvalet_time_set_usb_utc(4102444801LL)!=ESP_OK && !writes);
     failure=1;assert(keyvalet_time_set_usb_utc(1800000000)!=ESP_OK && !s_time_valid);
     failure=0;assert(keyvalet_time_set_usb_utc(1800000000)==ESP_OK && s_time_valid && writes==2);
+    assert(clock_events==1);
     puts("PASS: actual USB UTC range/failure/validity behavior; no TLS expiry bypass");
 }
 ''', "usb_clock", temporary)

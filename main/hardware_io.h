@@ -5,6 +5,7 @@
 #include "esp_err.h"
 #include "hardware_profile.h"
 #include "lock_arbiter.h"
+#include "led_feedback.h"
 
 /* Internal flash gate: excludes pulse start and waits for an ACTIVE pulse to
  * finish without holding the output mutex needed by its timer callback. */
@@ -30,6 +31,9 @@ esp_err_t keyvalet_status_led_set_automatic(
     const keyvalet_hardware_profile_t *profile, bool on);
 esp_err_t keyvalet_status_led_toggle(const keyvalet_hardware_profile_t *profile, bool *is_on);
 bool keyvalet_status_led_is_on(void);
+void keyvalet_status_led_alarm(bool active);
+void keyvalet_status_led_confirm(keyvalet_led_confirmation_t state, uint32_t lifetime_ms);
+void keyvalet_status_led_tick(void);
 esp_err_t keyvalet_solenoid_force_inactive(const keyvalet_hardware_profile_t *profile);
 esp_err_t keyvalet_lock_pulse(const keyvalet_hardware_profile_t *profile,
                              keyvalet_lock_id_t lock);
@@ -37,8 +41,12 @@ esp_err_t keyvalet_lock_reserve(const keyvalet_hardware_profile_t *profile,
                                keyvalet_lock_id_t lock);
 esp_err_t keyvalet_lock_pulse_reserved(
     const keyvalet_hardware_profile_t *profile, keyvalet_lock_id_t lock);
+esp_err_t keyvalet_lock_pulse_reserved_reference(
+    const keyvalet_hardware_profile_t *profile,keyvalet_lock_id_t lock,uint32_t reference);
 esp_err_t keyvalet_lock_cancel_reservation(
     const keyvalet_hardware_profile_t *profile, keyvalet_lock_id_t lock);
 esp_err_t keyvalet_lock_status_get(keyvalet_lock_status_t *status);
+/* Snapshot only: report unavailable rather than waiting behind flash erase. */
+esp_err_t keyvalet_lock_status_try_get(keyvalet_lock_status_t *status);
 esp_err_t keyvalet_sensor_configure(const keyvalet_hardware_profile_t *profile,
                                     keyvalet_sensor_id_t sensor);

@@ -270,7 +270,7 @@ static void current_ipv4_reporting(void)
     current_ip.ip.addr=0x281e140a; /* Actual new lease, 10.20.30.40, before queued GOT_IP. */
     assert(keyvalet_network_status_get(&snapshot)==ESP_OK&&snapshot.connected&&!strcmp(snapshot.ip_address,"10.20.30.40"));
     current_ip.ip.addr=0;assert(keyvalet_network_status_get(&snapshot)==ESP_OK&&snapshot.associated&&!snapshot.connected&&!snapshot.ip_address[0]);current_ip.ip.addr=0x281e140a;
-    uint8_t octet;assert(keyvalet_network_last_ipv4_octet(&octet)==ESP_OK&&octet==40);
+    assert(keyvalet_network_status_get(&snapshot)==ESP_OK&&!strcmp(snapshot.ip_address,"10.20.30.40"));
     interface_down=true;assert(keyvalet_network_status_get(&snapshot)==ESP_OK&&!snapshot.connected&&!snapshot.ip_address[0]);interface_down=false;
     ip_event_got_ip_t event={.esp_netif=s_netif,.ip_info.ip=current_ip.ip};
     network_event_handler(NULL,IP_EVENT,IP_EVENT_STA_GOT_IP,&event);
@@ -291,6 +291,12 @@ static void current_ipv4_reporting(void)
     assert(keyvalet_network_status_get(&snapshot)==ESP_OK&&!snapshot.connected&&!snapshot.ip_address[0]);pump();
     ip();assert(keyvalet_network_status_get(&snapshot)==ESP_OK&&snapshot.connected&&!strcmp(snapshot.ssid,"different-network"));
     assert(commits==2); /* Queries, reassignment and reconnect never rewrite credentials. */
+    extern keyvalet_journal_record_t test_telemetry[1024];extern unsigned test_telemetry_count;
+    unsigned config_events=0;
+    for(unsigned i=0;i<test_telemetry_count;i++)if(test_telemetry[i].type==KEYVALET_EVENT_NETWORK_CONFIG){
+        assert(test_telemetry[i].detail==1&&test_telemetry[i].metadata[8]==1);config_events++;
+    }
+    assert(config_events==2);
 }
 int main(void)
 {

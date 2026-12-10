@@ -1,5 +1,8 @@
 #include <inttypes.h>
 #include <stdatomic.h>
+#include <string.h>
+#include "esp_timer.h"
+#include "esp_ota_ops.h"
 
 #include "esp_app_desc.h"
 #include "esp_chip_info.h"
@@ -23,6 +26,7 @@
 #include "web_server.h"
 #include "usb_provision.h"
 #include "tls_identity.h"
+#include "release_device.h"
 #ifdef CONFIG_KEYVALET_FOUNDATION
 #include "bootstrap.h"
 #include "maintenance.h"
@@ -113,6 +117,12 @@ void app_main(void)
         ESP_LOGE(TAG, "NVS unavailable; settings and authorized control disabled: %s",
                  esp_err_to_name(nvs_result));
     }
+    keyvalet_release_init(nvs_result);
+    if(keyvalet_release_restricted_boot()){
+        ESP_LOGW(TAG,"Release gate active: restricted physical USB; ordinary credentials NOT initialized");
+        ESP_ERROR_CHECK(keyvalet_release_start_restricted(profile));
+        return;
+    }
     const esp_err_t settings_result = keyvalet_settings_init();
     if (settings_result != ESP_OK) {
         ESP_LOGE(TAG, "Persistent settings unavailable or invalid; safe defaults active: %s",
@@ -145,6 +155,22 @@ void app_main(void)
         if (boot_result != ESP_OK) {
             ESP_LOGE(TAG, "Unable to persist DEVICE_BOOT: %s",
                      esp_err_to_name(boot_result));
+        }
+        if(boot_result!=ESP_OK||keyvalet_journal_start_telemetry()!=ESP_OK)
+            ESP_LOGE(TAG,"Asynchronous event capture unavailable");
+        uint8_t image_hash[32];
+        if(esp_partition_get_sha256(esp_ota_get_running_partition(),image_hash)==ESP_OK){
+            for(unsigned part=0;part<3;part++){
+                keyvalet_journal_record_t r={.type=KEYVALET_EVENT_IMAGE_IDENTITY,
+                    .uptime_ms=(uint64_t)esp_timer_get_time()/1000,
+                    .detail=part,
+#ifdef CONFIG_KEYVALET_RECOVERY_ONLY
+                    .flags=0x100,
+#endif
+                };
+                unsigned take=part==2?8:12;memcpy(r.metadata,image_hash+part*12,take);
+                (void)keyvalet_journal_post_record(&r);
+            }
         }
         const esp_err_t heartbeat_result = keyvalet_journal_start_heartbeat();
         if (heartbeat_result != ESP_OK) {
@@ -216,6 +242,11 @@ void app_main(void)
     };
     const esp_err_t trial=keyvalet_trial_confirm(&health);
     ESP_LOGI(TAG,"M6 local health/trial confirmation: %s; operational use inhibited",esp_err_to_name(trial));
+    if(keyvalet_release_adopting()){
+        /* A cut after fresh trust persistence is reconciled only after this
+         * normal boot has independently passed all ordinary local health gates. */
+        (void)keyvalet_release_finish_adoption();
+    }
 #else
     (void)sync_result;
 #endif

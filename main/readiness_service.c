@@ -25,6 +25,7 @@ static keyvalet_readiness_t s_state;
 static keyvalet_diagnostic_store_t s_snapshots;
 static char s_workspace[KEYVALET_DIAGNOSTIC_MAX];
 static bool s_connected;
+static size_t s_reported_ready;
 bool keyvalet_readiness_service_boot(char boot[33]){
     if(!s_lock||!boot)return false;
     xSemaphoreTake(s_lock,portMAX_DELAY);bool ready=s_state.random!=NULL;
@@ -62,6 +63,7 @@ static size_t refresh(keyvalet_ready_environment_t *e)
     memcpy(previous_generation,s_state.generation,32);
     for(unsigned i=0;i<KEYVALET_READY_CLIENTS;i++)previously_ready[i]=s_state.clients[i].ready;
     environment(e);size_t count=keyvalet_readiness_count(&s_state,e);
+    if(count!=s_reported_ready){s_reported_ready=count;keyvalet_journal_state(KEYVALET_EVENT_READINESS_STATE,(uint32_t)count,0);}
     if(previous_valid!=s_state.generation_valid||memcmp(previous_generation,s_state.generation,32))
         keyvalet_diagnostic_release(&s_snapshots,NULL);
     else for(unsigned i=0;i<KEYVALET_READY_CLIENTS;i++)if(previously_ready[i]&&!s_state.clients[i].ready)
@@ -128,6 +130,9 @@ static int capture(const keyvalet_ready_environment_t *e,size_t ready_count)
     d.uptime_ms=(uint64_t)e->monotonic_us/1000;d.reset_reason=(unsigned)esp_reset_reason();
     d.trust_healthy=e->trust_healthy;d.lifecycle_present=e->lifecycle_present;d.lifecycle=e->lifecycle;
     d.settings_healthy=e->settings_healthy&&keyvalet_settings_get(&d.settings)==ESP_OK;
+    d.runtime_valid=keyvalet_device_status_get(&d.runtime)==ESP_OK&&d.settings_healthy&&
+        d.runtime.configuration_revision==d.settings.revision;
+    d.clock_valid=e->clock_valid;
     d.network_valid=keyvalet_network_status_get(&d.network)==ESP_OK;
     d.tls_valid=keyvalet_tls_public_status_get(&d.tls)==ESP_OK;
     d.journal_valid=keyvalet_journal_get_stats(&d.journal)==ESP_OK;

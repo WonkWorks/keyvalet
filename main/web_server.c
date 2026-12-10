@@ -31,6 +31,7 @@
 #include "hardware_profile.h"
 #include "network_manager.h"
 #include "security.h"
+#include "release_device.h"
 #include "settings.h"
 #include "admin_service.h"
 #include "maintenance.h"
@@ -353,7 +354,7 @@ static int build_event_json(char *output, size_t capacity,
     char epoch[33],metadata[25];
     for(unsigned i=0;i<16;i++)snprintf(epoch+i*2,3,"%02x",state.history.epoch[i]);
     for(unsigned i=0;i<12;i++)snprintf(metadata+i*2,3,"%02x",record->metadata[i]);
-    return snprintf(output,capacity,"{\"type\":\"event\",\"protocol_version\":2,\"device_uid\":\"%s\",\"journal_epoch\":\"%s\",\"sequence\":\"%" PRIu64 "\",\"event\":\"%s\",\"uptime_ms\":\"%" PRIu64 "\",\"utc_s\":%s,\"flags\":%u,\"detail\":%" PRIu32 ",\"metadata_hex\":\"%s\"}",keyvalet_tls_device_uid(),epoch,record->sequence,keyvalet_event_type_name(record->type),record->uptime_ms,utc_json,record->flags,record->detail,metadata);
+    return snprintf(output,capacity,"{\"type\":\"event\",\"protocol_version\":2,\"event_schema_version\":1,\"device_uid\":\"%s\",\"journal_epoch\":\"%s\",\"sequence\":\"%" PRIu64 "\",\"event\":\"%s\",\"uptime_ms\":\"%" PRIu64 "\",\"utc_s\":%s,\"flags\":%u,\"detail\":%" PRIu32 ",\"metadata_hex\":\"%s\"}",keyvalet_tls_device_uid(),epoch,record->sequence,keyvalet_event_type_name(record->type),record->uptime_ms,utc_json,record->flags,record->detail,metadata);
 #endif
     const char *lock_id =
         record->type == KEYVALET_EVENT_LOCK_UNLOCK_AUTHORIZED
@@ -576,10 +577,12 @@ static esp_err_t handle_targeted_unlock(httpd_req_t *request, cJSON *root)
         protocol_version != KEYVALET_UNLOCK_PROTOCOL_VERSION ||
         device_id == NULL || action == NULL || strcmp(action, "UNLOCK") != 0 ||
         lock_name == NULL) {
+        keyvalet_journal_state(KEYVALET_EVENT_SECURITY_SUMMARY,1,0);
         return ws_unlock_result(request, authorization.operation_id, lock_name,
                                 false, "MALFORMED");
     }
     if (!keyvalet_lock_id_parse(lock_name, &lock)) {
+        keyvalet_journal_state(KEYVALET_EVENT_SECURITY_SUMMARY,1,0);
         return ws_unlock_result(request, authorization.operation_id, lock_name,
                                 false, "INVALID_LOCK_ID");
     }
@@ -589,6 +592,7 @@ static esp_err_t handle_targeted_unlock(httpd_req_t *request, cJSON *root)
     uint32_t timeout_s = 0;
     if ((timeout_present && !json_u32(root, "door_open_timeout_s", &timeout_s)) ||
         !keyvalet_unlock_timeout_valid(timeout_present, timeout_s)) {
+        keyvalet_journal_state(KEYVALET_EVENT_SECURITY_SUMMARY,1,0);
         return ws_unlock_result(request, authorization.operation_id, lock_name,
                                 false, "INVALID_TIMEOUT");
     }
@@ -602,19 +606,27 @@ static esp_err_t handle_targeted_unlock(httpd_req_t *request, cJSON *root)
         .issued_at = authorization.issued_at,
         .expires_at = authorization.expires_at,
     };
+    bool attributed=keyvalet_readiness_service_authorized(httpd_req_to_sockfd(request));
+    uint32_t reference=attributed?keyvalet_journal_operation(authorization.operation_id):0;
+    if(attributed)keyvalet_journal_post(KEYVALET_EVENT_UNLOCK_RECEIVED,0,lock+1,reference,0);
     esp_err_t result = keyvalet_device_unlock_reserve(
         lock, timeout_present, timeout_s);
     if (result != ESP_OK) {
+        if(attributed)keyvalet_journal_post(KEYVALET_EVENT_UNLOCK_REJECTED,0,lock+1,reference,1);
+        else keyvalet_journal_state(KEYVALET_EVENT_SECURITY_SUMMARY,2,0);
         return ws_unlock_result(request, authorization.operation_id, lock_name,
                                 false, "BUSY_UNAVAILABLE_OR_OPEN");
     }
     result = keyvalet_security_authorize_and_consume(
         KEYVALET_AUTH_UNLOCK, &authorization, NULL, &payload, NULL);
+    if(attributed)keyvalet_journal_post(KEYVALET_EVENT_UNLOCK_AUTHORIZATION,0,lock+1,reference,result==ESP_OK?0:2);
+    else if(result!=ESP_OK)keyvalet_journal_state(KEYVALET_EVENT_SECURITY_SUMMARY,3,0);
     if (result == ESP_OK) {
         result = keyvalet_journal_append(
             KEYVALET_EVENT_LOCK_UNLOCK_AUTHORIZED, 0, (uint32_t)lock + 1U);
     }
-    if (result == ESP_OK) result = keyvalet_device_unlock_commit(lock);
+    if (result == ESP_OK) result = keyvalet_device_unlock_commit_reference(lock,reference);
+    if(result!=ESP_OK&&attributed)keyvalet_journal_post(KEYVALET_EVENT_UNLOCK_REJECTED,0,lock+1,reference,3);
     if (result != ESP_OK) keyvalet_device_unlock_cancel(lock);
     return ws_unlock_result(
         request, authorization.operation_id, lock_name, result == ESP_OK,
@@ -645,6 +657,7 @@ static bool add_journal_record_json(cJSON *records,
         cJSON_AddNumberToObject(item, "sequence", (double)record->sequence) &&
 #endif
         cJSON_AddNumberToObject(item, "event_id", (double)record->type) &&
+        cJSON_AddNumberToObject(item,"event_schema_version",KEYVALET_EVENT_SCHEMA_VERSION) &&
         cJSON_AddStringToObject(item, "event", keyvalet_event_type_name(record->type)) &&
 #ifdef CONFIG_KEYVALET_FOUNDATION
         cJSON_AddStringToObject(item,"uptime_ms",uptime) &&
@@ -935,7 +948,8 @@ static esp_err_t websocket_handler(httpd_req_t *request)
 #endif
     } else if (type != NULL && strcmp(type, "journal_get") == 0) {
 #ifdef CONFIG_KEYVALET_FOUNDATION
-        if(!keyvalet_readiness_service_authorized(httpd_req_to_sockfd(request)))response=send_read_only_error(request);
+        if(!keyvalet_readiness_service_authorized(httpd_req_to_sockfd(request))&&
+           !keyvalet_admin_service_journal_authorized(httpd_req_to_sockfd(request)))response=send_read_only_error(request);
         else
 #endif
         response = handle_journal_get(request, root);
@@ -1355,7 +1369,7 @@ static void web_worker_task(void *context)
         keyvalet_maintenance_tick();
 #endif
         keyvalet_tls_status_t tls; keyvalet_tls_status_get(&tls);
-        const bool should_run = atomic_load(&s_network_available) && tls.ready;
+        const bool should_run = atomic_load(&s_network_available) && tls.ready&&!keyvalet_release_blocked();
         const bool lan_activation=keyvalet_maintenance_tls_pending();
         const bool activate = atomic_load(&s_activate_requested)||lan_activation;
         bool maintenance = false;
@@ -1369,7 +1383,7 @@ static void web_worker_task(void *context)
                 keyvalet_tls_status_get(&tls);
             }
         }
-        if (atomic_load(&s_network_available) && tls.ready && s_server == NULL) {
+        if (should_run && s_server == NULL) {
             if (maintenance || keyvalet_lock_maintenance_begin() == ESP_OK) {
                 maintenance = true;
                 const esp_err_t result = start_server();
