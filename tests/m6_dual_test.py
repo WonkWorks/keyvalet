@@ -23,6 +23,8 @@ def run(binaries, work):
         result = subprocess.run([str(binaries[recovery])], env=env, capture_output=True, text=True)
         assert result.returncode == code, (name, cut, key, result.returncode, result.stdout, result.stderr)
         for line in result.stdout.splitlines():
+            if line.startswith('PASS Factory2 startup:'):
+                print(line)
             if line.startswith('DUAL_STATUS '):
                 status = decode_status(bytes.fromhex(line.split()[1]))
                 assert status['healthy']
@@ -36,6 +38,10 @@ def run(binaries, work):
     def restore(p):
         shutil.copyfile(p, state)
 
+    # Accepted Factory2 baseline, no bind or pair transaction. Use the actual
+    # authorization/staging/activation paths before the separate-process boot.
+    step('factory2-init'); step('enter'); step('factory2-boot', True)
+    step('legacy-stage', True); step('legacy-activate', True); step('factory2-boot')
     step('init'); step('inspect'); step('denied'); step('wrong-role'); step('begin')
     begun = snapshot('begun')
     step('release-blocked')

@@ -1,11 +1,41 @@
 /* Real release state machine, codec, ADMIN parser/crypto, and physical gate.
  * All platform calls below are bounded in-memory fixtures; never a device. */
 #include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 #include "mbedtls/ecdsa.h"
+/* Interpose only the production file's owned scratch allocations, not
+ * libc/mbedTLS allocations. Every release must erase the entire allocation. */
+static bool fail_workspace;
+static unsigned workspace_allocations;
+static unsigned fail_workspace_at,workspace_live;
+static struct { void *pointer;size_t size; } workspaces[8];
+static void *workspace_calloc(size_t count,size_t size){
+    assert(count==1 && size>0 && size<=3072);
+    ++workspace_allocations;
+    if(fail_workspace||workspace_allocations==fail_workspace_at)return NULL;
+    for(unsigned i=0;i<8;i++)if(!workspaces[i].pointer){
+        workspaces[i].pointer=calloc(count,size);assert(workspaces[i].pointer);
+        workspaces[i].size=size;++workspace_live;return workspaces[i].pointer;
+    }
+    abort();
+}
+static void workspace_free(void *p){
+    assert(p);
+    for(unsigned i=0;i<8;i++)if(workspaces[i].pointer==p){
+        for(size_t j=0;j<workspaces[i].size;j++)assert(((uint8_t *)p)[j]==0);
+        free(p);workspaces[i].pointer=NULL;--workspace_live;return;
+    }
+    abort();
+}
+#define calloc workspace_calloc
+#define free workspace_free
 #include "../main/release_device.c"
+#undef calloc
+#undef free
 
 static unsigned checks;
 #define CHECK(x) do { if(!(x)){fprintf(stderr,"FAIL %s:%u: %s\n",__FILE__,__LINE__,#x);abort();}++checks; } while(0)
@@ -23,6 +53,7 @@ static const char *const labels[]={"ota_0","ota_1","nvs","otadata","phy_init","j
 typedef struct {char ns[16],key[16];size_t n;uint8_t raw[1536];} cell_t;
 static cell_t cells[32];
 static char spaces[16][16];static unsigned space_count;
+static unsigned nvs_opens,nvs_closes;
 static unsigned running,selected,erases,selections,commits,fail_commit,fail_erase,entropy_depth;
 static bool fail_after_commit,fail_after_erase,receipt_available=true,inputs_safe=true,image_compatible=true;
 static esp_ota_img_states_t ota=ESP_OTA_IMG_VALID;
@@ -63,8 +94,9 @@ bool keyvalet_maintenance_pair_release_allowed(void){return pair_qualified;}
 void keyvalet_readiness_service_revoke(void){}
 bool keyvalet_security_lifecycle_get(keyvalet_lifecycle_t *out){
     nvs_handle_t h;keyvalet_trust_storage_t kind;
-    return nvs_open("keyvalet",NVS_READONLY,&h)==ESP_OK&&
-        keyvalet_lifecycle_read(h,"keyvalet-001122abcdef",&kind,out)==ESP_OK&&kind==KEYVALET_TRUST_LIFECYCLE;
+    if(nvs_open("keyvalet",NVS_READONLY,&h)!=ESP_OK)return false;
+    bool ok=keyvalet_lifecycle_read(h,"keyvalet-001122abcdef",&kind,out)==ESP_OK&&kind==KEYVALET_TRUST_LIFECYCLE;
+    nvs_close(h);return ok;
 }
 esp_err_t keyvalet_tls_public_status_get(keyvalet_tls_public_status_t *out){*out=tls;return ESP_OK;}
 const char *keyvalet_tls_device_uid(void){return "keyvalet-001122abcdef";}
@@ -105,11 +137,11 @@ static cell_t *cell(const char *ns,const char *k,bool create){
     CHECK(!create||empty);if(create){strcpy(empty->ns,ns);strcpy(empty->key,k);}return create?empty:NULL;
 }
 esp_err_t nvs_open(const char *ns,int mode,nvs_handle_t *h){
-    for(unsigned i=0;i<space_count;i++)if(!strcmp(spaces[i],ns)){*h=i+1;return ESP_OK;}
+    for(unsigned i=0;i<space_count;i++)if(!strcmp(spaces[i],ns)){*h=i+1;++nvs_opens;return ESP_OK;}
     if(mode==NVS_READONLY)return ESP_ERR_NVS_NOT_FOUND;
-    CHECK(space_count<16);strcpy(spaces[space_count],ns);*h=++space_count;return ESP_OK;
+    CHECK(space_count<16);strcpy(spaces[space_count],ns);*h=++space_count;++nvs_opens;return ESP_OK;
 }
-void nvs_close(nvs_handle_t h){(void)h;}
+void nvs_close(nvs_handle_t h){CHECK(h>0&&(unsigned)h<=space_count);++nvs_closes;}
 esp_err_t nvs_get_blob(nvs_handle_t h,const char *k,void *out,size_t *n){
     cell_t *c=cell(spaces[h-1],k,false);if(!c)return ESP_ERR_NVS_NOT_FOUND;
     size_t cap=*n;*n=c->n;if(!out)return ESP_OK;if(cap<c->n)return ESP_ERR_NVS_INVALID_LENGTH;
@@ -152,7 +184,10 @@ static void ram_reset(void){
     atomic_store(&s_blocked,false);atomic_store(&s_quarantine,false);atomic_store(&s_reboot,false);
     keyvalet_admin_usb_bootstrap_cancel();
     fail_commit=fail_erase=0;pending.n=0;corrupt_readback=false;
+    unsigned opened=nvs_opens,closed=nvs_closes;
     keyvalet_release_init(ESP_OK);
+    CHECK(nvs_opens-opened==nvs_closes-closed);
+    CHECK(!workspace_live);
 }
 static void initialize(void){
     memset(cells,0,sizeof(cells));memset(spaces,0,sizeof(spaces));space_count=0;
@@ -180,7 +215,7 @@ static void existing_m6_upgrade(void){
     seed("kv_maintenance","firmware",(const uint8_t *)"existing",8);
     static cell_t saved_cells[32];static uint8_t saved_flash[0x800000];
     memcpy(saved_cells,cells,sizeof(cells));memcpy(saved_flash,flash_bytes,sizeof(flash_bytes));
-    unsigned saved_commits=commits,saved_spaces=space_count;
+    unsigned saved_commits=commits,saved_spaces=space_count,saved_allocations=workspace_allocations;
     for(unsigned boot=0;boot<3;boot++){
         ram_reset();
         CHECK(!s_present&&!s_restricted&&!keyvalet_release_blocked()&&!atomic_load(&s_quarantine));
@@ -190,11 +225,17 @@ static void existing_m6_upgrade(void){
         CHECK(keyvalet_security_lifecycle_get(&actual));
         CHECK(keyvalet_lifecycle_encode(&old_lc,expected)&&keyvalet_lifecycle_encode(&actual,readback));
         CHECK(!memcmp(expected,readback,512));
+        CHECK(workspace_allocations==saved_allocations);
     }
     /* An allocated but empty control namespace is NOT the no-transaction case. */
     nvs_handle_t handle;CHECK(nvs_open("kv_release",NVS_READWRITE,&handle)==ESP_OK);
     ram_reset();CHECK(s_restricted&&keyvalet_release_blocked()&&atomic_load(&s_quarantine));
     CHECK(commits==saved_commits&&!erases&&!selections&&!memcmp(cells,saved_cells,sizeof(cells)));
+    fail_workspace=true;
+    ram_reset();CHECK(s_restricted&&keyvalet_release_blocked()&&atomic_load(&s_quarantine));
+    CHECK(workspace_allocations==saved_allocations+2&&!workspace_live);
+    CHECK(commits==saved_commits&&!erases&&!selections&&!memcmp(cells,saved_cells,sizeof(cells)));
+    fail_workspace=false;
     printf("PASS existing M6 upgrade: absent control preserves all fixture storage; empty control quarantines\n");
 }
 static void reply(const char *const *a,size_t n){CHECK(n<=5);answer_count=n;for(unsigned i=0;i<n;i++){CHECK(strlen(a[i])<256);strcpy(answers[i],a[i]);}}
@@ -329,6 +370,20 @@ static void adoption(void){
     memset(tls.spki_sha256,0x66,32);memset(tls.leaf_sha256,0x77,32);
     CHECK(keyvalet_release_finish_adoption()!=ESP_OK); /* Old TLS identity cannot complete adoption. */
     memset(tls.spki_sha256,0xbb,32);memset(tls.leaf_sha256,0xcc,32);
+    uint8_t retry[1536];memcpy(retry,s_record,sizeof(retry));
+    for(unsigned cut=1;cut<=6;cut++){
+        seed("kv_release","r0",retry,1536);seed("kv_release","r1",retry,1536);ram_reset();
+        unsigned before_opens=nvs_opens,before_closes=nvs_closes;
+        fail_workspace_at=workspace_allocations+cut;
+        CHECK(keyvalet_release_finish_adoption()!=ESP_OK);fail_workspace_at=0;
+        CHECK(!workspace_live&&keyvalet_release_blocked()&&atomic_load(&s_quarantine));
+        CHECK(nvs_opens-before_opens==nvs_closes-before_closes);
+        /* Readback allocation may fail after one mirror committed PAIRED.
+         * Boot reconciliation must accept only the verified adjacent states. */
+        ram_reset();CHECK(!atomic_load(&s_quarantine));
+        CHECK(stage()==KV_RELEASE_ADOPTING||stage()==KV_RELEASE_PAIRED);
+    }
+    seed("kv_release","r0",retry,1536);seed("kv_release","r1",retry,1536);ram_reset();
     CHECK(keyvalet_release_finish_adoption()==ESP_OK&&!keyvalet_release_blocked());
     ram_reset();CHECK(stage()==KV_RELEASE_PAIRED&&!s_restricted&&!keyvalet_release_blocked());
     CHECK(!keyvalet_release_target(&old_lc));
@@ -340,6 +395,16 @@ static void fault_tests(void){
     CHECK(keyvalet_release_choose(stable_intent,1,stable_intent,0,"keyvalet-001122abcdef")==0);
     CHECK(keyvalet_release_choose(stable_intent,0,stable_intent,0,"keyvalet-001122abcdef")==-1);
     CHECK(keyvalet_release_choose(stable_intent,1,stable_intent,-1,"keyvalet-001122abcdef")==-1);
+    /* A real transaction cannot become ordinary startup on allocation failure.
+     * Persistence is untouched, and the next boot can validate the same bytes. */
+    initialize();seed("kv_release","r0",stable_intent,1536);seed("kv_release","r1",stable_intent,1536);
+    unsigned before=commits;
+    fail_workspace=true;ram_reset();fail_workspace=false;
+    CHECK(atomic_load(&s_quarantine)&&s_restricted&&keyvalet_release_blocked()&&!s_present);
+    CHECK(commits==before&&!erases&&!selections);
+    CHECK(!memcmp(cell("kv_release","r0",false)->raw,stable_intent,1536));
+    CHECK(!memcmp(cell("kv_release","r1",false)->raw,stable_intent,1536));
+    ram_reset();CHECK(!atomic_load(&s_quarantine)&&s_present&&s_restricted);
     /* Before/after each mirror commit, including repair before a later generation. */
     for(unsigned after=0;after<2;after++)for(unsigned cut=1;cut<=4;cut++){
         initialize();seed("kv_release","r0",stable_intent,1536);seed("kv_release","r1",stable_intent,1536);ram_reset();
@@ -374,6 +439,8 @@ static void fault_tests(void){
     /* Conflicting valid copies are not majority-voted or silently repaired. */
     memcpy(raw,stable_intent,1536);raw[KVR_OPERATION]^=1;CHECK(keyvalet_release_seal(raw));
     CHECK(keyvalet_release_choose(raw,1,stable_intent,1,"keyvalet-001122abcdef")==-1);
+    initialize();seed("kv_release","r0",raw,1536);seed("kv_release","r1",stable_intent,1536);
+    ram_reset();CHECK(s_restricted&&keyvalet_release_blocked()&&atomic_load(&s_quarantine));
     /* NVS init failure still permits bounded quarantine evidence, not normal startup. */
     keyvalet_release_init(ESP_FAIL);CHECK(s_restricted&&atomic_load(&s_quarantine));
     /* Stage adoption / bind FRESH / finalize PAIRED at every mirror commit. */
@@ -433,6 +500,7 @@ int main(int argc,char **argv){
     keyvalet_release_images_hash(stable_intent+KVR_IMAGES,h);keyvalet_admin_hex(h,32,ih);
     keyvalet_release_receipt_hash(stable_intent,h);keyvalet_admin_hex(h,32,rh);
     printf("VECTORS profile=%s image_set=%s receipt=%s\n",ph,ih,rh);
+    CHECK(!workspace_live);
     printf("PASS RELEASE_DEVICE %s: %u checks\n",
 #ifdef CONFIG_KEYVALET_RECOVERY_ONLY
         "recovery",

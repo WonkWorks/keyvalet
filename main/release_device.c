@@ -24,9 +24,11 @@
 #include "freertos/semphr.h"
 #include "nvs.h"
 #include "mbedtls/sha256.h"
+#include "mbedtls/platform_util.h"
 #include "sdkconfig.h"
 #include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* Both applications must contain the role-specific capability. The approved
@@ -68,11 +70,15 @@ static int read_record(nvs_handle_t h,const char *key,uint8_t raw[1536]){
     return e==ESP_ERR_NVS_NOT_FOUND?0:e==ESP_OK&&n==1536?1:-1;
 }
 static bool write_record(nvs_handle_t h,const char *key,const uint8_t raw[1536]){
-    uint8_t readback[1536];size_t n=sizeof(readback);
-    if(keyvalet_lock_flash_begin()!=ESP_OK)return false;
-    bool ok=nvs_set_blob(h,key,raw,1536)==ESP_OK&&nvs_commit(h)==ESP_OK&&
+    uint8_t *readback=calloc(1,KV_RELEASE_BYTES);size_t n=KV_RELEASE_BYTES;
+    if(!readback)return false;
+    bool ok=false;
+    if(keyvalet_lock_flash_begin()!=ESP_OK)goto done;
+    ok=nvs_set_blob(h,key,raw,1536)==ESP_OK&&nvs_commit(h)==ESP_OK&&
         nvs_get_blob(h,key,readback,&n)==ESP_OK&&n==1536&&!memcmp(raw,readback,1536);
-    keyvalet_lock_flash_end();return ok;
+    keyvalet_lock_flash_end();
+done:
+    mbedtls_platform_zeroize(readback,KV_RELEASE_BYTES);free(readback);return ok;
 }
 static bool save(uint8_t next[1536]){
     /* Latch before attempting persistence: never fall back to cached authority
@@ -94,14 +100,19 @@ failed:
     atomic_store(&s_quarantine,true);return false;
 }
 static bool advance(unsigned next_stage,const uint8_t *target){
-    uint8_t next[1536];memcpy(next,s_record,sizeof(next));
+    uint8_t *next=calloc(1,KV_RELEASE_BYTES);
+    if(!next){atomic_store(&s_blocked,true);atomic_store(&s_quarantine,true);return false;}
+    memcpy(next,s_record,KV_RELEASE_BYTES);
     uint64_t gen=keyvalet_release_get(next+KVR_GENERATION,8);
-    if(gen==UINT64_MAX)return false;
-    keyvalet_release_put(next+KVR_GENERATION,gen+1,8);
-    keyvalet_release_put(next+KVR_STAGE,next_stage,4);
-    memcpy(next+KVR_PREVIOUS,s_record+KVR_DIGEST,32);
-    if(target)memcpy(next+KVR_TARGET,target,512);
-    return save(next);
+    bool ok=false;
+    if(gen!=UINT64_MAX){
+        keyvalet_release_put(next+KVR_GENERATION,gen+1,8);
+        keyvalet_release_put(next+KVR_STAGE,next_stage,4);
+        memcpy(next+KVR_PREVIOUS,s_record+KVR_DIGEST,32);
+        if(target)memcpy(next+KVR_TARGET,target,512);
+        ok=save(next);
+    }
+    mbedtls_platform_zeroize(next,KV_RELEASE_BYTES);free(next);return ok;
 }
 static const esp_partition_t *data_partition(const char *name,uint32_t address,size_t size){
     const esp_partition_t *p=esp_partition_find_first(ESP_PARTITION_TYPE_DATA,ESP_PARTITION_SUBTYPE_ANY,name);
@@ -212,36 +223,48 @@ void keyvalet_release_init(esp_err_t nvs_result){
     nvs_handle_t h;esp_err_t e=nvs_open("kv_release",NVS_READONLY,&h);
     if(e==ESP_ERR_NVS_NOT_FOUND){s_restricted=false;atomic_store(&s_blocked,false);return;}
     if(e!=ESP_OK){atomic_store(&s_quarantine,true);return;}
-    uint8_t a[1536],b[1536];int ar=read_record(h,"r0",a),br=read_record(h,"r1",b);nvs_close(h);
-    int selected=keyvalet_release_choose(a,ar,b,br,s_uid);
-    if(selected<0){atomic_store(&s_quarantine,true);return;}
-    memcpy(s_record,selected?b:a,1536);s_present=true;
-    if(stage()!=KV_RELEASE_PAIRED&&!images_unchanged()){atomic_store(&s_quarantine,true);return;}
-    if(stage()==KV_RELEASE_CLEAN&&!verify_clean()){atomic_store(&s_quarantine,true);return;}
+    /* Startup runs on the small IDF main stack. These scratch lifetimes do
+     * not overlap: retain the chosen record before reusing the workspace.
+     * No shared scratch state or allocation is needed for an absent namespace. */
+    union {
+        uint8_t records[2][KV_RELEASE_BYTES];
+        struct { keyvalet_lifecycle_t current,target; } paired;
+        uint8_t raw[KEYVALET_LIFECYCLE_BYTES];
+    } *work=calloc(1,sizeof(*work));
+    if(!work){nvs_close(h);atomic_store(&s_quarantine,true);return;}
+    int ar=read_record(h,"r0",work->records[0]),br=read_record(h,"r1",work->records[1]);nvs_close(h);
+    int selected=keyvalet_release_choose(work->records[0],ar,work->records[1],br,s_uid);
+    if(selected<0){atomic_store(&s_quarantine,true);goto done;}
+    memcpy(s_record,work->records[selected],KV_RELEASE_BYTES);s_present=true;
+    if(stage()!=KV_RELEASE_PAIRED&&!images_unchanged()){atomic_store(&s_quarantine,true);goto done;}
+    if(stage()==KV_RELEASE_CLEAN&&!verify_clean()){atomic_store(&s_quarantine,true);goto done;}
     if(stage()==KV_RELEASE_PAIRED){
-        keyvalet_lifecycle_t current,target;keyvalet_trust_storage_t kind;
-        if(nvs_open("keyvalet",NVS_READONLY,&h)!=ESP_OK){atomic_store(&s_quarantine,true);return;}
-        e=keyvalet_lifecycle_read(h,s_uid,&kind,&current);nvs_close(h);
+        keyvalet_trust_storage_t kind;
+        if(nvs_open("keyvalet",NVS_READONLY,&h)!=ESP_OK){atomic_store(&s_quarantine,true);goto done;}
+        e=keyvalet_lifecycle_read(h,s_uid,&kind,&work->paired.current);nvs_close(h);
         if(e!=ESP_OK||kind!=KEYVALET_TRUST_LIFECYCLE||
-           !keyvalet_lifecycle_decode(s_record+KVR_TARGET,512,&target)||
-           memcmp(current.lifecycle_epoch,target.lifecycle_epoch,16)){
-            atomic_store(&s_quarantine,true);return;}
+           !keyvalet_lifecycle_decode(s_record+KVR_TARGET,512,&work->paired.target)||
+           memcmp(work->paired.current.lifecycle_epoch,work->paired.target.lifecycle_epoch,16)){
+            atomic_store(&s_quarantine,true);goto done;}
         s_restricted=false;atomic_store(&s_blocked,false);
     }
 #ifndef CONFIG_KEYVALET_RECOVERY_ONLY
     else if(stage()==KV_RELEASE_ADOPTING){
         /* New credentials may be initialized only after a durable, physically
          * and new-key-authorized target exists. All ordinary authority stays gated. */
-        uint8_t raw[512];size_t size=sizeof(raw);
+        size_t size=sizeof(work->raw);
         e=nvs_open("keyvalet",NVS_READONLY,&h);
-        if(e==ESP_OK){e=nvs_get_blob(h,"trust_v1",raw,&size);nvs_close(h);}
-        if(e!=ESP_ERR_NVS_NOT_FOUND&&(e!=ESP_OK||size!=512||memcmp(raw,s_record+KVR_TARGET,512))){
-            atomic_store(&s_quarantine,true);return;
+        if(e==ESP_OK){e=nvs_get_blob(h,"trust_v1",work->raw,&size);nvs_close(h);}
+        if(e!=ESP_ERR_NVS_NOT_FOUND&&(e!=ESP_OK||size!=512||memcmp(work->raw,s_record+KVR_TARGET,512))){
+            atomic_store(&s_quarantine,true);goto done;
         }
-        if(e==ESP_OK&&!keyvalet_release_fresh_bound()){atomic_store(&s_quarantine,true);return;}
+        if(e==ESP_OK&&!keyvalet_release_fresh_bound()){atomic_store(&s_quarantine,true);goto done;}
         s_restricted=false;
     }
 #endif
+done:
+    mbedtls_platform_zeroize(work,sizeof(*work));
+    free(work);
 }
 bool keyvalet_release_settings(keyvalet_settings_t *settings){
     if(!settings||!s_present||atomic_load(&s_quarantine)||
@@ -284,15 +307,20 @@ esp_err_t keyvalet_release_fresh_intent(const keyvalet_lifecycle_t *target,
 }
 esp_err_t keyvalet_release_finish_adoption(void){
     if(!keyvalet_release_adopting()||s_restricted||!s_lock)return ESP_ERR_INVALID_STATE;
-    keyvalet_lifecycle_t lc;keyvalet_tls_public_status_t tls;
-    if(!keyvalet_release_fresh_bound()||!keyvalet_bootstrap_local_health_confirmed()||!keyvalet_security_lifecycle_get(&lc)||
-       !keyvalet_release_target(&lc)||!images_unchanged()||
-       keyvalet_tls_public_status_get(&tls)!=ESP_OK||!tls.ready||!tls.active||!tls.fingerprints_valid||
-       tls.candidate||memcmp(tls.spki_sha256,s_record+KVR_FRESH_SPKI,32)||
-       memcmp(tls.leaf_sha256,s_record+KVR_FRESH_LEAF,32))return ESP_ERR_INVALID_STATE;
+    /* This also runs from app_main after a physically authorized adoption. */
+    struct { keyvalet_lifecycle_t lc;keyvalet_tls_public_status_t tls; } *work=calloc(1,sizeof(*work));
+    if(!work){atomic_store(&s_blocked,true);atomic_store(&s_quarantine,true);return ESP_ERR_NO_MEM;}
+    esp_err_t result=ESP_ERR_INVALID_STATE;
+    if(!keyvalet_release_fresh_bound()||!keyvalet_bootstrap_local_health_confirmed()||!keyvalet_security_lifecycle_get(&work->lc)||
+       !keyvalet_release_target(&work->lc)||!images_unchanged()||
+       keyvalet_tls_public_status_get(&work->tls)!=ESP_OK||!work->tls.ready||!work->tls.active||!work->tls.fingerprints_valid||
+       work->tls.candidate||memcmp(work->tls.spki_sha256,s_record+KVR_FRESH_SPKI,32)||
+       memcmp(work->tls.leaf_sha256,s_record+KVR_FRESH_LEAF,32))goto done;
     xSemaphoreTake(s_lock,portMAX_DELAY);bool ok=advance(KV_RELEASE_PAIRED,NULL);
     if(ok)atomic_store(&s_blocked,false);
-    xSemaphoreGive(s_lock);return ok?ESP_OK:ESP_FAIL;
+    xSemaphoreGive(s_lock);result=ok?ESP_OK:ESP_FAIL;
+done:
+    mbedtls_platform_zeroize(work,sizeof(*work));free(work);return result;
 }
 const char *keyvalet_release_preflight(const keyvalet_admin_challenge_t *c){
 #ifndef CONFIG_KEYVALET_RECOVERY_ONLY

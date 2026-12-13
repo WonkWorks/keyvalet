@@ -44,8 +44,10 @@ static void dual_setup(void){
     seed("keyvalet","settings",disk->dual_baseline_settings,48);seed("keyvalet_wifi","station","synthetic-network",17);
     initialize();CHECK(keyvalet_journal_append(KEYVALET_EVENT_SENSOR_OPEN,0,1)==ESP_OK);
     keyvalet_journal_stats_t stats;CHECK(keyvalet_journal_get_stats(&stats)==ESP_OK);
-    uint8_t bind[112];common(bind,112);bind[40]=1;keyvalet_admin_put(bind+56,stats.produced_sequence,8);
-    mbedtls_sha256(disk->flash,8192,bind+80,0);dual_result(operate(KV_ADMIN_BIND,bind,112,0),"APPLIED");
+    if(strcmp(dual_step,"factory2-init")){
+        uint8_t bind[112];common(bind,112);bind[40]=1;keyvalet_admin_put(bind+56,stats.produced_sequence,8);
+        mbedtls_sha256(disk->flash,8192,bind+80,0);dual_result(operate(KV_ADMIN_BIND,bind,112,0),"APPLIED");
+    }
     CHECK(keyvalet_journal_get_stats(&stats)==ESP_OK);seed("test_fixture","epoch",stats.history.epoch,16);
     memcpy(disk->dual_baseline_journal,disk->flash,8192);
 }
@@ -54,10 +56,52 @@ static void dual_boot(void){
     if(disk->states[next]==ESP_OTA_IMG_PENDING_VERIFY){disk->states[next]=ESP_OTA_IMG_ABORTED;next^=1;CHECK(disk->states[next]==ESP_OTA_IMG_VALID);disk->boot=next;}
     disk->running=next;if(disk->states[next]==ESP_OTA_IMG_NEW)disk->states[next]=ESP_OTA_IMG_PENDING_VERIFY;
 }
+static void factory2_trial_startup(void){
+    /* Real persistent adapters and SDK trial-confirmation function, not the
+     * fixture's all-healthy current_health(). RF/TLS/RTOS remain host models;
+     * this does not execute app_main or measure the physical task stack. */
+    CHECK(!find("kv_release","r0",false)&&!find("kv_release","r1",false));
+    CHECK(!find("kv_maintenance","pair0",false)&&!find("kv_maintenance","pair1",false));
+    CHECK(!find("keyvalet","alarm_ack_v1",false));
+    cell_t *queued=find("kv_maintenance","fw_v1",false);
+    CHECK(queued&&queued->size==512&&queued->bytes[6]==3);
+    CHECK(disk->states[disk->running]==ESP_OTA_IMG_PENDING_VERIFY);
+    CHECK(!keyvalet_bootstrap_local_health_confirmed());
+    CHECK(keyvalet_hardware_io_init(&profile)==ESP_OK);
+    esp_err_t settings_result=keyvalet_settings_init(),security_result=keyvalet_security_init();
+    esp_err_t journal_result=keyvalet_journal_init(),sync_result=keyvalet_journal_sync_init();
+    CHECK(keyvalet_device_controller_start(&profile)==ESP_OK);
+    esp_err_t apply_result=keyvalet_device_controller_apply_settings();
+    CHECK(keyvalet_admin_service_init()==ESP_OK); /* restores queued maintenance */
+    keyvalet_settings_t config;keyvalet_lifecycle_t lc;keyvalet_journal_stats_t stats;
+    CHECK(keyvalet_settings_get(&config)==ESP_OK&&config.schema_version==5&&config.revision==1&&!config.channels_approved);
+    CHECK(keyvalet_security_lifecycle_get(&lc)&&lc.state==KEYVALET_LC_ENROLLED&&!lc.enabled);
+    CHECK(keyvalet_journal_get_stats(&stats)==ESP_OK&&!keyvalet_history_bound(&stats.history));
+    uint8_t zero_epoch[16]={0};CHECK(!memcmp(stats.history.epoch,zero_epoch,16));
+    keyvalet_device_status_t device;CHECK(keyvalet_device_status_get(&device)==ESP_OK&&device.ack_healthy);
+    keyvalet_lock_status_t outputs={0};keyvalet_tls_status_t identity;keyvalet_tls_status_get(&identity);
+    keyvalet_trial_health_t health={
+        .security=security_result==ESP_OK,.replay=security_result==ESP_OK,
+        .settings=settings_result==ESP_OK&&keyvalet_settings_healthy(),
+        .journal=journal_result==ESP_OK&&stats.health!=KEYVALET_JOURNAL_UNAVAILABLE,
+        .tls=identity.available&&identity.active,.controller=apply_result==ESP_OK,
+        .compatible=sync_result==ESP_OK&&keyvalet_maintenance_healthy(),
+        .outputs_inactive=keyvalet_lock_status_get(&outputs)==ESP_OK&&outputs.phase==KEYVALET_LOCK_PHASE_READY&&!outputs.active[0]&&!outputs.active[1],
+#ifdef CONFIG_KEYVALET_RECOVERY_ONLY
+        .recovery=true,
+#endif
+    };
+    CHECK(keyvalet_trial_confirm(&health)==ESP_OK&&keyvalet_bootstrap_local_health_confirmed());
+    CHECK(disk->states[disk->running]==ESP_OTA_IMG_VALID&&!boot_selections&&!ota_begin_calls&&!restarts);
+    CHECK(!find("keyvalet","alarm_ack_v1",false));
+    CHECK(!find("kv_maintenance","pair0",false)&&!find("kv_maintenance","pair1",false));
+    dual_preserved();
+    printf("PASS Factory2 startup: actual component health, unbound journal, unapproved channels, absent new keys, queued activation -> SDK VALID; identities preserved\n");
+}
 static void dual_run(void){
-    if(!strcmp(dual_step,"init")){dual_setup();printf("DUAL init\n");return;}
+    if(!strcmp(dual_step,"init")||!strcmp(dual_step,"factory2-init")){dual_setup();printf("DUAL init\n");return;}
     ++disk->dual_sequence;counter=disk->dual_sequence*1000;utc+=disk->dual_sequence*100;
-    if(!strcmp(dual_step,"boot")||!strcmp(dual_step,"unconfirmed")){dual_boot();initial_unhealthy=!strcmp(dual_step,"unconfirmed");}
+    if(!strcmp(dual_step,"boot")||!strcmp(dual_step,"factory2-boot")||!strcmp(dual_step,"unconfirmed")){dual_boot();initial_unhealthy=!strcmp(dual_step,"unconfirmed");}
     if(!strcmp(dual_step,"corrupt")){cell_t *c=find("kv_maintenance","pair0",false);CHECK(c);c->bytes[104]^=1;return;}
     if(!strcmp(dual_step,"corrupt-inspect")){
         CHECK(keyvalet_hardware_io_init(&profile)==ESP_OK);CHECK(keyvalet_maintenance_init()!=ESP_OK);
@@ -75,6 +119,7 @@ static void dual_run(void){
 #else
     CHECK(disk->running==1);
 #endif
+    if(!strcmp(dual_step,"factory2-boot")){factory2_trial_startup();return;}
     initialize();CHECK(!gpio[10]&&!gpio[3]);
     if(!strcmp(dual_step,"owner-mismatch")){CHECK(!keyvalet_maintenance_pair_release_allowed());return;}
     if(!strcmp(dual_step,"rotated")){CHECK(keyvalet_maintenance_pair_release_allowed());return;}
