@@ -5,6 +5,8 @@
 esp_err_t keyvalet_maintenance_init(void);
 bool keyvalet_maintenance_healthy(void);
 bool keyvalet_maintenance_operational_safe(void);
+/* Full approved image pair, including boot evidence; never descriptor-only. */
+bool keyvalet_maintenance_pair_release_allowed(void);
 bool keyvalet_maintenance_action_allowed(keyvalet_admin_action_t);
 /* Called only within serialized ADMIN after exact proof validation/consumption. */
 bool keyvalet_maintenance_state_hash(keyvalet_admin_action_t,uint8_t out[32]);

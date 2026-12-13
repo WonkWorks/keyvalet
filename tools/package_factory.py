@@ -40,7 +40,14 @@ def plan(files):
             for name, offset in PLAN]
 
 def validate_assets(blobs, release):
-    require(set(blobs) == NAMES, 'Unexpected/missing factory assets; no credentials or extra files allowed')
+    from maintenance_pair import artifact, capability as dual_capability
+    dual = any(dual_capability(v == 'recovery') in blobs.get(f'keyvalet-m6-{v}.bin', b'')
+               for v in ('normal', 'recovery'))
+    require(set(blobs) == NAMES | ({'pair.json'} if dual else set()), 'Unexpected/missing factory assets; no credentials or extra files allowed')
+    if dual:
+        require(json.loads(blobs['pair.json']) == artifact(blobs['keyvalet-m6-normal.bin'],
+            blobs['keyvalet-m6-recovery.bin'], blobs['normal.ota.manifest'], blobs['recovery.ota.manifest']),
+            'Incorrect approved pair metadata')
     require(set(release)=={'schema','release_id','status','hardware','module','chip','flash_bytes','flash_mode',
             'flash_frequency_mhz','esp_idf','bootloader_rollback','maintenance_state_format','fresh_enrollment',
             'source_commit','source_tree','files','programming_plan','partitions','required_erased_regions',
@@ -129,6 +136,10 @@ def package(normal, recovery, output, release_id):
     for variant in ('normal', 'recovery'):
         blobs[f'{variant}.ota.manifest'] = ota_manifest(blobs[f'keyvalet-m6-{variant}.bin'],
                                                       variant=='recovery', release_id, PARTITION_SHA256)
+    from maintenance_pair import artifact, capability as dual_capability
+    if any(dual_capability(v == 'recovery') in blobs[f'keyvalet-m6-{v}.bin'] for v in ('normal','recovery')):
+        blobs['pair.json'] = canonical(artifact(blobs['keyvalet-m6-normal.bin'], blobs['keyvalet-m6-recovery.bin'],
+                                               blobs['normal.ota.manifest'], blobs['recovery.ota.manifest']))
     files = {n: {'bytes':len(b), 'sha256':sha(b)} for n,b in blobs.items()}
     release = {'schema':'keyvalet-m6-factory-v1', 'release_id':release_id, 'status':'development',
         'hardware':'keyvalet-v0.4.2', 'module':'ESP32-C6-WROOM-1-N8', 'chip':'esp32c6',

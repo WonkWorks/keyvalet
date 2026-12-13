@@ -58,6 +58,8 @@ esp_err_t keyvalet_settings_get(keyvalet_settings_t *out){*out=settings;return E
 bool keyvalet_settings_healthy(void){return true;}
 bool keyvalet_bootstrap_local_health_confirmed(void){return true;}
 bool keyvalet_maintenance_operational_safe(void){return true;}
+static bool pair_qualified=true;
+bool keyvalet_maintenance_pair_release_allowed(void){return pair_qualified;}
 void keyvalet_readiness_service_revoke(void){}
 bool keyvalet_security_lifecycle_get(keyvalet_lifecycle_t *out){
     nvs_handle_t h;keyvalet_trust_storage_t kind;
@@ -222,6 +224,7 @@ static keyvalet_admin_challenge_t challenge(void){
 static void intent(void){
     keyvalet_admin_challenge_t c=challenge();
 #ifdef CONFIG_KEYVALET_RECOVERY_ONLY
+    pair_qualified=false;CHECK(!strcmp(keyvalet_release_preflight(&c),"RELEASE_VERIFIED_PAIR_REQUIRED"));pair_qualified=true;
     CHECK(!strcmp(keyvalet_release_preflight(&c),"OK"));
     CHECK(!strcmp(keyvalet_release_begin(&c,"00000000000000000000000000000001"),"RELEASE_INTENT_DURABLE_REBOOT_REQUIRED"));
     CHECK(stage()==KV_RELEASE_INTENT&&s_present&&keyvalet_release_blocked()&&!erases&&!selections);

@@ -307,6 +307,7 @@ const char *keyvalet_release_preflight(const keyvalet_admin_challenge_t *c){
     if(!keyvalet_bootstrap_local_health_confirmed()||!keyvalet_maintenance_operational_safe()||
        !keyvalet_settings_healthy()||!safe_inputs()||esp_ota_get_state_partition(run,&ota)!=ESP_OK||
        ota!=ESP_OTA_IMG_VALID)return "RELEASE_LOCAL_HEALTH_REQUIRED";
+    if(!keyvalet_maintenance_pair_release_allowed())return "RELEASE_VERIFIED_PAIR_REQUIRED";
     if(!inventory(false))return "RELEASE_UNKNOWN_STORAGE";
     /* Space for two durable records and one copy-on-write replacement, plus
      * namespace/blob indices. No automatic erase, formatting or GC assumptions. */

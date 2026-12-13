@@ -11,6 +11,7 @@
 #include <sys/random.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <fcntl.h>
 #include "admin_service.h"
 #include "admin_protocol.h"
 #include "admin_store.h"
@@ -42,7 +43,13 @@
 #include "mbedtls/sha256.h"
 #include "mbedtls/base64.h"
 typedef struct {char space[64],key[20];size_t size;uint8_t bytes[8192];} cell_t;
-static struct {cell_t cells[220];uint8_t flash[8192],saved_payload[152],apps[2][8192];unsigned writes,running,boot;keyvalet_tls_public_status_t tls_model;} *disk;
+static struct {cell_t cells[220];uint8_t flash[8192],saved_payload[152],apps[2][8192];unsigned writes,running,boot;keyvalet_tls_public_status_t tls_model;unsigned states[2],dual_sequence;uint8_t dual_normal[1024],dual_recovery[1024],dual_normal_manifest[384],dual_recovery_manifest[384],dual_metadata[200],dual_baseline_trust[512],dual_baseline_settings[48],dual_baseline_tls[sizeof(keyvalet_tls_public_status_t)],dual_baseline_journal[8192];} *disk;
+static const char *dual_step;
+static bool initial_unhealthy;
+static unsigned cut_commit;
+static uint8_t dual_epoch[16]; /* Per-process comparison uses persisted fixture below. */
+static bool release_gate_fixture;
+bool keyvalet_release_blocked(void){return release_gate_fixture;}
 static char namespaces[16][64];static unsigned handles;
 static cell_t pending;
 static const char *fault_key;static unsigned fault_mode;
@@ -107,13 +114,14 @@ const char *keyvalet_build_identity(void){return receipt_build;}const char *keyv
 const esp_partition_t *esp_ota_get_running_partition(void){return &applications[disk->running];}
 const esp_partition_t *esp_ota_get_boot_partition(void){return &applications[disk->boot];}
 const esp_partition_t *esp_ota_get_next_update_partition(const esp_partition_t *p){return &applications[(p?p:&applications[disk->running])==&applications[0]?1:0];}
-esp_err_t esp_ota_get_state_partition(const esp_partition_t *p,esp_ota_img_states_t *state){(void)p;*state=ota_state;return ESP_OK;}
-esp_err_t esp_ota_mark_app_valid_cancel_rollback(void){ota_state=ESP_OTA_IMG_VALID;return ESP_OK;}
+esp_err_t esp_ota_get_state_partition(const esp_partition_t *p,esp_ota_img_states_t *state){*state=dual_step?disk->states[p==&applications[0]?0:1]:ota_state;return ESP_OK;}
+esp_err_t esp_ota_mark_app_valid_cancel_rollback(void){ota_state=ESP_OTA_IMG_VALID;if(dual_step)disk->states[disk->running]=ESP_OTA_IMG_VALID;return ESP_OK;}
 esp_err_t esp_ota_get_partition_description(const esp_partition_t *p,esp_app_desc_t *d){unsigned i=p==&applications[0]?0:1;memset(d,0,sizeof(*d));strcpy(d->project_name,"keyvalet");strcpy(d->idf_ver,"v5.5.5");strcpy(d->version,disk->apps[i][8]==2?"0.6.0-m6-recovery":"0.6.0-m6-normal");return ESP_OK;}
 esp_err_t esp_image_verify(int mode,const esp_partition_pos_t *p,esp_image_metadata_t *m){(void)mode;unsigned i=p->offset==0x10000?0:1;if(disk->apps[i][0]!=0xe9)return ESP_FAIL;m->image_len=keyvalet_admin_le(disk->apps[i]+4,4);return m->image_len&&m->image_len<=8192?ESP_OK:ESP_FAIL;}
-esp_err_t esp_ota_set_boot_partition(const esp_partition_t *p){CHECK(p!=esp_ota_get_running_partition());disk->boot=p==&applications[0]?0:1;boot_selections++;return selection_error_after?ESP_FAIL:ESP_OK;}
-esp_err_t esp_ota_begin(const esp_partition_t *p,size_t n,esp_ota_handle_t *h){CHECK(p!=esp_ota_get_running_partition()&&n<=8192&&!ota_open);ota_slot=p==&applications[0]?0:1;memset(disk->apps[ota_slot],255,8192);ota_offset=0;ota_total=n;ota_open=true;ota_begin_calls++;*h=1;return ESP_OK;}
-esp_err_t esp_ota_write(esp_ota_handle_t h,const void *bytes,size_t n){CHECK(h==1&&ota_open&&ota_offset+n<=ota_total&&!gpio[10]&&!gpio[3]);if(ota_fail_write)return ESP_FAIL;memcpy(disk->apps[ota_slot]+ota_offset,bytes,n);ota_offset+=n;return ESP_OK;}
+static void dual_cut(const char *point){const char *cut=getenv("KEYVALET_DUAL_CUT");if(dual_step&&cut&&!strcmp(cut,point))_exit(75);}
+esp_err_t esp_ota_set_boot_partition(const esp_partition_t *p){CHECK(p!=esp_ota_get_running_partition());dual_cut("before-selection");disk->boot=p==&applications[0]?0:1;if(dual_step)disk->states[disk->boot]=ESP_OTA_IMG_NEW;boot_selections++;dual_cut("after-selection");return selection_error_after?ESP_FAIL:ESP_OK;}
+esp_err_t esp_ota_begin(const esp_partition_t *p,size_t n,esp_ota_handle_t *h){CHECK(p!=esp_ota_get_running_partition()&&n<=8192&&!ota_open);ota_slot=p==&applications[0]?0:1;dual_cut("before-erase");memset(disk->apps[ota_slot],255,512);dual_cut("mid-erase");memset(disk->apps[ota_slot],255,8192);if(dual_step)disk->states[ota_slot]=ESP_OTA_IMG_INVALID;dual_cut("after-erase");ota_offset=0;ota_total=n;ota_open=true;ota_begin_calls++;*h=1;return ESP_OK;}
+esp_err_t esp_ota_write(esp_ota_handle_t h,const void *bytes,size_t n){CHECK(h==1&&ota_open&&ota_offset+n<=ota_total&&!gpio[10]&&!gpio[3]);if(ota_fail_write)return ESP_FAIL;dual_cut("before-chunk");memcpy(disk->apps[ota_slot]+ota_offset,bytes,n);ota_offset+=n;dual_cut("after-chunk");return ESP_OK;}
 esp_err_t esp_ota_end(esp_ota_handle_t h){CHECK(h==1&&ota_open);ota_open=false;return ota_fail_end||ota_offset!=ota_total?ESP_FAIL:ESP_OK;}
 esp_err_t esp_ota_abort(esp_ota_handle_t h){CHECK(h==1);ota_open=false;return ESP_OK;}
 esp_err_t esp_partition_get_sha256(const esp_partition_t *p,uint8_t *out){(void)p;memset(out,1,32);return ESP_OK;}
@@ -136,7 +144,12 @@ esp_err_t nvs_open_from_partition(const char *partition_name,const char *space,i
 void nvs_close(nvs_handle_t h){(void)h;}
 esp_err_t nvs_get_blob(nvs_handle_t h,const char *key,void *p,size_t *n){cell_t *c=find(namespaces[h],key,false);if(!c)return ESP_ERR_NVS_NOT_FOUND;size_t cap=*n;*n=c->size;if(!p)return ESP_OK;if(cap<c->size)return ESP_ERR_NVS_INVALID_LENGTH;memcpy(p,c->bytes,c->size);if(fault_mode==3&&fault_key&&!strcmp(fault_key,key))((uint8_t*)p)[0]^=1;return ESP_OK;}
 esp_err_t nvs_set_blob(nvs_handle_t h,const char *key,const void *p,size_t n){assert(!gpio[10]&&!gpio[3]&&n<=8192);memset(&pending,0,sizeof(pending));strcpy(pending.space,namespaces[h]);strcpy(pending.key,key);pending.size=n;memcpy(pending.bytes,p,n);return ESP_OK;}
-esp_err_t nvs_commit(nvs_handle_t h){(void)h;bool fault=fault_key&&!strcmp(pending.key,fault_key);if(fault)fault_hits++;if(fault&&(fault_mode==1||(fault_mode==4&&fault_hits==2)))return ESP_FAIL;seed(pending.space,pending.key,pending.bytes,pending.size);disk->writes++;return fault&&(fault_mode==2||(fault_mode==5&&fault_hits==2))?ESP_FAIL:ESP_OK;}
+esp_err_t nvs_commit(nvs_handle_t h){(void)h;bool fault=fault_key&&!strcmp(pending.key,fault_key);if(fault)fault_hits++;if(fault&&(fault_mode==1||(fault_mode==4&&fault_hits==2)))return ESP_FAIL;
+    const char *key=getenv("KEYVALET_DUAL_COMMIT_KEY");bool cut=dual_step&&key&&!strcmp(key,pending.key)&&++cut_commit==(unsigned)atoi(getenv("KEYVALET_DUAL_COMMIT_N")?getenv("KEYVALET_DUAL_COMMIT_N"):"1");
+    if(cut)dual_cut("before-commit");
+    seed(pending.space,pending.key,pending.bytes,pending.size);disk->writes++;
+    if(cut)dual_cut("after-commit");
+    return fault&&(fault_mode==2||(fault_mode==5&&fault_hits==2))?ESP_FAIL:ESP_OK;}
 const esp_partition_t *esp_partition_find_first(int type,esp_partition_subtype_t sub,const char *name){(void)type;(void)sub;CHECK(!strcmp(name,"journal"));return &partition;}
 esp_err_t esp_partition_read(const esp_partition_t *p,size_t off,void *out,size_t n){CHECK(off+n<=8192);if(p==&partition)memcpy(out,disk->flash+off,n);else{CHECK(p==&applications[0]||p==&applications[1]);memcpy(out,disk->apps[p==&applications[0]?0:1]+off,n);}return ESP_OK;}
 esp_err_t esp_partition_write(const esp_partition_t *p,size_t off,const void *in,size_t n){CHECK(p==&partition&&off+n<=8192&&!gpio[10]&&!gpio[3]);for(size_t i=0;i<n;i++){CHECK((disk->flash[off+i]&((uint8_t*)in)[i])==((uint8_t*)in)[i]);disk->flash[off+i]&=((uint8_t*)in)[i];}return ESP_OK;}
@@ -173,7 +186,7 @@ static void current_health(bool healthy){
     CHECK((keyvalet_trial_confirm(&h)==ESP_OK)==healthy);
     CHECK(keyvalet_bootstrap_local_health_confirmed()==healthy);
 }
-static void initialize(void){CHECK(keyvalet_hardware_io_init(&profile)==ESP_OK);CHECK(keyvalet_settings_init()==ESP_OK);CHECK(keyvalet_security_init()==ESP_OK);CHECK(keyvalet_journal_init()==ESP_OK);CHECK(keyvalet_journal_sync_init()==ESP_OK);CHECK(keyvalet_device_controller_start(&profile)==ESP_OK);CHECK(keyvalet_device_controller_apply_settings()==ESP_OK);CHECK(keyvalet_readiness_service_init()==ESP_OK);keyvalet_readiness_service_network(true);CHECK(keyvalet_readiness_service_connect(10,"https://staff.example.com"));CHECK(keyvalet_readiness_service_connect(11,"https://staff.example.com"));CHECK(keyvalet_admin_service_init()==ESP_OK);current_health(true);keyvalet_admin_service_connected();}
+static void initialize(void){CHECK(keyvalet_hardware_io_init(&profile)==ESP_OK);CHECK(keyvalet_settings_init()==ESP_OK);CHECK(keyvalet_security_init()==ESP_OK);CHECK(keyvalet_journal_init()==ESP_OK);CHECK(keyvalet_journal_sync_init()==ESP_OK);CHECK(keyvalet_device_controller_start(&profile)==ESP_OK);CHECK(keyvalet_device_controller_apply_settings()==ESP_OK);CHECK(keyvalet_readiness_service_init()==ESP_OK);keyvalet_readiness_service_network(true);CHECK(keyvalet_readiness_service_connect(10,"https://staff.example.com"));CHECK(keyvalet_readiness_service_connect(11,"https://staff.example.com"));CHECK(keyvalet_admin_service_init()==ESP_OK);current_health(!initial_unhealthy);keyvalet_admin_service_connected();}
 static void fresh(void){memset(disk,0,sizeof(*disk));memset(disk->flash,255,8192);
     for(unsigned i=0;i<2;i++){disk->apps[i][0]=0xe9;keyvalet_admin_put(disk->apps[i]+4,1024,4);disk->apps[i][8]=i+1;uint8_t cap[64];keyvalet_capability_for_variant(i==1,cap);memcpy(disk->apps[i]+128,cap,64);}
 #ifdef CONFIG_KEYVALET_RECOVERY_ONLY
@@ -371,9 +384,12 @@ static void binding_witness(void){
 #include "m6_deauthorization_verify_cases.h"
 #include "m6_maintenance_cases.h"
 #include "m6_boot_health_cases.h"
+#include "m6_dual_cases.h"
 static void child(void (*test)(void)){pid_t pid=fork();CHECK(pid>=0);if(!pid){test();fflush(stdout);_exit(0);}int status;CHECK(waitpid(pid,&status,0)==pid);CHECK(WIFEXITED(status)&&!WEXITSTATUS(status));}
-int main(void){disk=mmap(NULL,sizeof(*disk),PROT_READ|PROT_WRITE,MAP_SHARED|MAP_ANONYMOUS,-1,0);CHECK(disk!=MAP_FAILED);for(unsigned i=0;i<3;i++){mbedtls_ecp_keypair_init(&keys[i]);CHECK(!mbedtls_ecp_gen_key(MBEDTLS_ECP_DP_SECP256R1,&keys[i],rng,NULL));}
+int main(void){dual_step=getenv("KEYVALET_DUAL_STEP");int fd=-1;if(dual_step){fd=open(getenv("KEYVALET_DUAL_STATE"),O_RDWR|O_CREAT,0600);CHECK(fd>=0&&!ftruncate(fd,sizeof(*disk)));}
+    disk=mmap(NULL,sizeof(*disk),PROT_READ|PROT_WRITE,MAP_SHARED|(dual_step?0:MAP_ANONYMOUS),fd,0);if(fd>=0)close(fd);CHECK(disk!=MAP_FAILED);for(unsigned i=0;i<3;i++){mbedtls_ecp_keypair_init(&keys[i]);if(dual_step){CHECK(!mbedtls_ecp_group_load(&keys[i].MBEDTLS_PRIVATE(grp),MBEDTLS_ECP_DP_SECP256R1));CHECK(!mbedtls_mpi_lset(&keys[i].MBEDTLS_PRIVATE(d),i+2));CHECK(!mbedtls_ecp_mul(&keys[i].MBEDTLS_PRIVATE(grp),&keys[i].MBEDTLS_PRIVATE(Q),&keys[i].MBEDTLS_PRIVATE(d),&keys[i].MBEDTLS_PRIVATE(grp).G,rng,NULL));}else CHECK(!mbedtls_ecp_gen_key(MBEDTLS_ECP_DP_SECP256R1,&keys[i],rng,NULL));}
     mbedtls_pk_context pk;mbedtls_pk_init(&pk);CHECK(!mbedtls_pk_setup(&pk,mbedtls_pk_info_from_type(MBEDTLS_PK_ECKEY)));CHECK(!mbedtls_ecp_group_copy(&mbedtls_pk_ec(pk)->MBEDTLS_PRIVATE(grp),&keys[2].MBEDTLS_PRIVATE(grp)));CHECK(!mbedtls_ecp_copy(&mbedtls_pk_ec(pk)->MBEDTLS_PRIVATE(Q),&keys[2].MBEDTLS_PRIVATE(Q)));CHECK(!mbedtls_mpi_copy(&mbedtls_pk_ec(pk)->MBEDTLS_PRIVATE(d),&keys[2].MBEDTLS_PRIVATE(d)));int n=mbedtls_pk_write_key_der(&pk,tls_der,sizeof(tls_der));CHECK(n>0);tls_length=n;memmove(tls_der,tls_der+sizeof(tls_der)-n,(size_t)n);mbedtls_pk_free(&pk);
+    if(dual_step){dual_run();return 0;}
     fresh();child(acceptance);fresh();child(security_matrix);fresh();child(physical_recovery);fresh();child(binding_witness);
     fresh();child(post_deauthorization_lost_receipt);fresh();child(post_deauthorization_missing_receipt);
     fresh();child(post_deauthorization_enrolled);fresh();child(post_deauthorization_uncertain);

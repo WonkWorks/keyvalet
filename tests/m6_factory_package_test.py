@@ -142,6 +142,19 @@ int main(int argc,char **argv){assert(argc==2);uint8_t initial[8192];FILE *file=
                 bad=dict(a);bad['private-key.pem']=b'fixture'
                 with self.assertRaises(ValueError):factory.validate_assets(bad,release)
                 with self.assertRaises(ValueError):factory.package(builds['normal'],builds['recovery'],root/'a','release')
+                # Dev2 adds only public pair metadata, preserving legacy assets
+                # and refusing a mixed legacy/extension image set.
+                from maintenance_pair import capability as dual_capability
+                for variant in ('normal','recovery'):
+                    path=builds[variant]/'keyvalet.bin'
+                    path.write_bytes(path.read_bytes()+dual_capability(variant=='recovery'))
+                factory.package(builds['normal'],builds['recovery'],root/'dev2','keyvalet-v0.7.0-dev2-test')
+                dual={p.name:p.read_bytes() for p in (root/'dev2').iterdir()}
+                self.assertIn('pair.json',dual);factory.validate_assets(dual,json.loads(dual['release.json']))
+                missing=dict(dual);del missing['pair.json']
+                with self.assertRaises(ValueError):factory.validate_assets(missing,json.loads(dual['release.json']))
+                path=builds['recovery']/'keyvalet.bin';path.write_bytes(path.read_bytes()[:-32])
+                with self.assertRaises(ValueError):factory.package(builds['normal'],builds['recovery'],root/'mixed','mixed')
 
     def test_canonical_and_startup(self):
         request=b'\x01\x01'+bytes(418)

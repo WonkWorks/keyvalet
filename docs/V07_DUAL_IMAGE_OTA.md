@@ -1,0 +1,245 @@
+# v0.7.0-dev2 dual-image OTA contract
+
+Development checkpoint contract. Publication is not installation approval or
+physical qualification. The published dev1 assets and source checkpoint remain
+immutable. TowneCore integration is separate.
+
+## Compatibility and ordering
+
+Existing ADMIN actions 1–16, normal-only OTA payloads, KVM6CAP1 declarations,
+384-byte per-image manifests and firmware/TLS status kinds 1/2 are unchanged.
+Application descriptors remain `0.6.0-m6-normal/recovery`. Do not identify a
+release using those strings alone. Require immutable file hashes, source
+provenance and independent release approval.
+
+1. Inspect accepted UID/installation/authority/TLS/configuration/journal state.
+   Existing normal enters the exact approved installed recovery with action 10.
+2. Existing M6 recovery stages the approved dev2 normal at `ota_1`, `0x290000`,
+   with existing action 11, and separately activates it with action 12.
+3. Confirm a new normal boot, exact artifact identity, local health and SDK VALID.
+4. Under a fresh VERIFY maintenance lease, inspect the normal manifest. Sign
+   action 17 to bind the entire approved pair to this device and normal boot.
+5. Inspect the recovery manifest. Sign action 18; upload recovery through the
+   existing bounded chunk/finish channel into inactive `ota_0`, `0x10000`.
+   Finish independently reads/hashes the actual target, validates SDK image,
+   exact size/descriptor, reader and new role capability, and persists STAGED.
+6. Sign action 19 against that completed record. Reverify target and fallback,
+   then select recovery using the SDK. Obtain a fresh recovery boot/health/VALID
+   receipt, not merely an activation acknowledgment.
+7. Sign action 20 from confirmed recovery. It verifies both approved images and
+   both SDK VALID states, durably records recovery's boot evidence, then selects
+   the fixed normal image without rewriting it.
+8. After the return trial, confirm normal health/VALID under a new boot ID.
+   Sign action 21 to durably complete pair qualification. Inspect fresh signed
+   pair status and ordinary installation/TLS/configuration/journal evidence.
+
+Every write is to the inactive application. Both slots remain `0x280000` bytes.
+No bootloader, partition-table or data-partition flash API is added. The previous
+normal is no longer available once step 2 erases it. During recovery replacement
+the confirmed dev2 normal is the surviving repair application; do not promise
+two usable images throughout a two-slot update.
+
+## New signed ADMIN commands
+
+All integers are unsigned little-endian. All commands retain the existing
+ADMIN-V1 canonical signature, full UID/installation/lifecycle/authority/policy,
+boot/session/challenge/op-ID/time binding, durable replay consumption, intent
+storage, result receipts and uncertain-outcome reconciliation. No generic signer,
+new transport or authority-loss path exists. New commands are LAN maintenance,
+not protected-USB mutations. Network OTA has no new GPIO2 ceremony.
+
+Each payload begins with nonce32 at 0, expected policy u64 at 32 and transaction
+ID16 at 40. The same transaction ID is used for the pair and recovery transfer.
+
+| ID / operation | Bytes | Remaining fields |
+| --- | --- | --- |
+| 17 `FIRMWARE_PAIR_BEGIN` | 256 | Approved pair metadata200 at 56 |
+| 18 `FIRMWARE_STAGE_RECOVERY` | 188 | Recovery file SHA256 at 56, size u32 at 88, manifest SHA256 at 92, running normal file SHA256 at 124, pair SHA256 at 156 |
+| 19 `FIRMWARE_ACTIVATE_RECOVERY` | 120 | Completed normalized firmware-record SHA256 at 56, pair SHA256 at 88 |
+| 20 `FIRMWARE_PAIR_RETURN` | 88 | Pair SHA256 at 56 |
+| 21 `FIRMWARE_PAIR_COMPLETE` | 88 | Pair SHA256 at 56 |
+
+The 200-byte metadata is normal size u32/hash32/manifest-hash32 at 0/4/36;
+recovery size/hash/manifest-hash at 68/72/104; immutable, NUL-padded release ID64
+at 136. Both images and manifests must have the same approved release identity.
+Pair SHA256 is `SHA256("KEYVALET-OTA-PAIR-V1\n" || metadata200)`.
+
+The role is authenticated through command and manifest, never a supplied flash
+offset. Action 18 cannot write normal or execute in recovery. Actions 11/12
+remain normal-only; they are refused during an incomplete pair transaction.
+Neither old firmware nor old TowneCore is advertised as supporting actions 17–21.
+
+`tools/maintenance_pair.py` is an offline public metadata/payload/status codec,
+not a signer or updater. Recovery authorization renewal uses action 18 with the
+same transaction, image, manifest, lifecycle and pair hash; the existing live
+transfer retains its offset. Reboot/expiry requires fresh authorization and
+restart from zero, not an old chunk or proof replay.
+
+## Capability and publication metadata
+
+Both apps retain KVM6CAP1 for legacy readers and append exactly one 32-byte
+KVDUAL01 declaration: magic8, role byte (1 normal / 2 recovery), version=1,
+features (7 normal / 6 recovery), then 21 zero bytes. Bit 0 is normal-side
+recovery writing, bit 1 coordinated pair/return support, bit 2 verified-pair
+release gating. Reader hashes in the existing manifests stay unchanged.
+Exact approved file hashes authenticate these declarations; markers are not
+Secure Boot, attestation or independent authorization.
+
+Factory packaging automatically adds `pair.json` only for a complete dual-aware
+pair. It includes metadata hex, pair SHA256, named image/manifest hashes, fixed
+role offsets, role-specific capability requirements, ordered signed actions and
+intermediate-pair compatibility restrictions. It explicitly denies release
+eligibility without boot verification and is covered by the
+existing release.json file inventory and SHA256SUMS. Mixed legacy/dual inputs,
+different release IDs, malformed manifests or missing pair metadata are rejected.
+Legacy/dev1 packages still validate unchanged. The factory manifest and initial
+OTA data remain virgin-only; they are never an installed-device update plan.
+
+Dev2 requires separately authorized clean-source checkpoint, independent builds,
+immutable package publication and TowneCore approval. Dirty local validation
+builds cannot pass clean-provenance packaging and are not release assets.
+
+## Durable state and read-only evidence
+
+Two 512-byte SHA256-sealed aggregates, `kv_maintenance/pair0` and `pair1`, contain:
+
+| Offset | Field |
+| --- | --- |
+| 0 | KVDUAL01 magic8 |
+| 8 | Phase: 1 normal approved / 2 recovery confirmed, return intended / 3 complete |
+| 9 | Reserved zero7 |
+| 16 | Generation u64 |
+| 24 | Previous aggregate SHA25632 |
+| 56 | Original full lifecycle-record SHA25632 |
+| 88 | Transaction ID16 |
+| 104 | Approved metadata200 |
+| 304 / 320 / 336 | Initial normal / confirmed recovery / final normal boot IDs16 |
+| 352 | SHA256 of UID21 + installation32 + lifecycle epoch16 |
+| 384 | Reserved zero96 |
+| 480 | SHA256 of bytes 0–479 |
+
+Mirrors must be identical or adjacent hash-linked generations. A single initial
+generation-1/phase-1 record is allowed after an interrupted first commit; missing
+later mirrors, corrupt records and unexplained generations fail closed.
+Before advancing, the current generation is repaired to both mirrors, so repeated
+power cuts cannot produce a generation gap. Each commit has independent readback.
+No boot automatically repairs, advances, selects or resumes anything.
+
+`admin_maintenance_status` accepts an explicit new `kind: "pair"` under the
+existing VERIFY lease. It returns the same TLS-signed 1024-byte KVMSTAT2 envelope,
+kind=3. Common boot/running/selected/OTA fields are unchanged; bytes 240–751 hold
+the pair aggregate; 752–755 retain live/restart/STAGED/handle flags; 756–787 hold
+the actual app's dual capability; 788 pair hash32; 820 record hash32; 852 phase;
+853 storage-valid boolean; 854 presence boolean; 855 current release-eligible
+boolean; 856 normalized firmware-record hash32; 888–1023 zero. Presence at byte 9
+now refers to the pair. Missing pair state is ordinary absence, not qualification.
+Kind 1/2 reserved bytes remain zero for unchanged legacy host parsers.
+Actions 17/20/21 result receipts use kind 3; recovery stage/activation use kind 1.
+Decode only after verifying the existing receipt signature and fresh request/
+device/boot correlation. Reading status never repairs or writes storage.
+The existing connection-time ADMIN reconciler may persist a recovered result
+receipt for a previously signed intent; it never replays the mutation or advances
+the pair. Distinguish that bookkeeping from the read-only status request itself.
+
+## Release and interruption safety
+
+RELEASE_DEVICE action 16 and its 104-byte payload are unchanged. Its preflight
+now also requires phase 3, matching commissioned owner, no live transfer/restart,
+healthy selected current boot, both slots SDK VALID and both actual images equal
+the approved hashes with the exact role-specific dual markers. It returns
+`RELEASE_VERIFIED_PAIR_REQUIRED` otherwise. Historical boot evidence or matching
+descriptor strings alone cannot qualify a mixed pair. A completed pair remains
+image-qualified across legitimate authority/policy rotation within its same
+installation and lifecycle epoch.
+
+The original release gate still executes before credentials/settings/network.
+Absent `kv_release` means ordinary existing-M6 startup. Empty/corrupt/conflicting
+release control still quarantines. Pair progress NEVER creates `kv_release`.
+An active release gate rejects updater mutations; incomplete release control
+continues to pin its exact image set. No rollback to a release-unaware image is
+introduced during an active release.
+
+| Interruption | Surviving application / permitted repair |
+| --- | --- |
+| Initial normal erase/upload | Existing selected recovery; fresh authorized normal upload |
+| Normal unconfirmed trial | SDK aborts on next reboot and falls back to existing recovery |
+| After normal VALID, before pair begin | Normal remains usable; release unavailable without a qualified pair |
+| Pair commit | Read-only ADMIN reconciliation plus validated mirror selection; no automatic replay |
+| Recovery erase/upload | Selected confirmed normal; fresh action 18 restarts exact approved recovery from zero |
+| Recovery verified but not selected | Normal remains selected; inspect STAGED and request separate action 19 |
+| Recovery unconfirmed trial | Next reboot falls back to confirmed normal; repair/retrial only the bound recovery |
+| Recovery confirmed, before/during return | Inspect actual selection; new action 20 only if needed |
+| Return normal unconfirmed trial | Fall back to confirmed recovery; fresh signed action 20 may retry |
+| Final completion commit | Read signed phase/hash and both images/states; never blindly repeat completion |
+
+SDK target erase and inactive OTA metadata invalidation are destructive even
+before chunks arrive. The overwritten image is not counted as fallback. Trial
+failure is not an immediate automatic reboot: rollback occurs on a subsequent
+reset while PENDING_VERIFY. VALID firmware does not roll back for transient
+Wi-Fi loss. Unknown selection/commit outcomes require fresh signed inspection.
+
+After an unconfirmed return trial rolls back, action 20 has one narrow retry:
+phase 2 may reselect the exact unchanged previously confirmed normal image in
+SDK ABORTED state, from healthy VALID recovery, under a new signed proof. No
+UNKNOWN, INVALID or pending target is admitted. Pair completion and release
+still require both applications VALID. This is an explicit retry, never an
+automatic selection or a different-image repair bypass.
+
+Once new ADMIN actions have been persisted, the old recovery's ADMIN decoder
+cannot be assumed to understand them. Begin the pair only after new normal is
+confirmed VALID; after that, count the new normal as the repair application,
+not old recovery. Arbitrary record corruption is a reviewed-service condition,
+not permission to erase records, reset trust, substitute firmware or initialize
+fresh credentials. Changing lifecycle/authority mid-transaction invalidates its
+binding and is not a supported continuation.
+
+## Preservation and remaining qualification
+
+No FRESH enrollment, TLS renewal, Wi-Fi replacement, factory initialization,
+release cleanup, journal reset or replay reset is invoked. Legitimate ADMIN,
+replay/maintenance records, startup journal appends and version initialization
+may change. Existing retained journal data remains subject to normal ring
+capacity, not an indefinite archival promise. Solenoid inhibition is unchanged.
+
+Host coverage uses actual ADMIN crypto/replay/NVS/controller/OTA code with
+synthetic flash and SDK adapters; independent normal/recovery processes share
+only synthetic storage. It tests both transfer directions, role/hash rejection,
+replay/renewal, mirror/erase/chunk/selection cuts, unconfirmed trials in both
+directions, signed read-only reconciliation, corrupted pair state and identity/
+settings/Wi-Fi/TLS-model/journal preservation. Separate release tests retain
+absent/empty/corrupt release-control coverage and exercise the new pair gate.
+These simulations do not certify real flash/NVS power-loss behavior or physical
+timing. Green-only physical qualification requires separate authorization.
+
+TowneCore must extend its approved catalog, capability/status parser, constrained
+signing adapter, artifact delivery and browser phase/reconciliation logic for
+this contract. One operator update intent can orchestrate separately signed
+steps, but publication alone grants no authority. No TowneCore or cloud change
+is included here; Red and Green remain untouched.
+
+## Local validation result
+
+Focused validation passed, without hardware or TowneCore tests:
+
+- Actual ADMIN normal/recovery regressions plus 159 cross-process dual-image
+  checks under ASan/UBSan (leak detection disabled for the fork-based fixture).
+  Existing journal records and a signed-bound journal epoch are seeded before
+  the update and preserved through the simulated power-cut matrix.
+- RELEASE_DEVICE: 335,805 normal plus 335,818 recovery checks and independent
+  canonical vectors, including absent/empty/corrupt control and the pair gate.
+- Eleven feedback/event fixtures and six identity/normal/recovery integrations.
+- Six factory-package tests, including the unchanged real dev1 package and
+  dev2/mixed-package rejection; three independent pair-codec test groups.
+- Stack-allocation ownership and whitespace checks.
+- ESP-IDF v5.5.5 normal/recovery builds: 1,253,600 / 1,250,560 bytes, both within
+  the 0x280000-byte slots. SDK image validation, unique dual markers, canonical
+  manifests and pair metadata verified against the actual local build outputs.
+- Generated partition table unchanged; both bootloaders byte-identical to dev1
+  (`77bdc39fe6f6307c8e5711685c79de77ebe712890214636524d219b229c52a64`).
+  Compiler dependency inspection confirms no ignored historical local credential
+  headers were included. All eight historical P0 checksums remain unchanged.
+
+These local validation builds are not release artifacts. Release qualification
+must independently rebuild both variants twice from the clean committed source,
+compare complete packages and publish the resulting qualification metadata.
+Physical OTA qualification and TowneCore approval remain separate requirements.

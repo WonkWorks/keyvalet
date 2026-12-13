@@ -1,5 +1,10 @@
 # M6 authenticated OTA and LAN TLS renewal
 
+The legacy normal-only path below is preserved. The appended, explicit dev2
+dual-image commands and verified-pair release gate are specified in
+[V07_DUAL_IMAGE_OTA.md](V07_DUAL_IMAGE_OTA.md); they require new firmware and
+separate host integration/approval, not a reinterpretation of these commands.
+
 Firmware-side, offline-validated foundation only. No hardware installation,
 publication, cloud deployment or TowneCore implementation is implied. M6's hard
 actuation inhibit and recovery's permanent non-actuating role remain intact.

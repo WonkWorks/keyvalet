@@ -14,8 +14,10 @@ SOURCES=['bootstrap','admin_protocol','release_record','admin_service','admin_st
     'hardware_io','led_feedback','alarm_ack','lock_arbiter','unlock_contract','readiness_service','readiness',
     'diagnostic_snapshot','device_diagnostics','protocol_json','tls_material']
 with tempfile.TemporaryDirectory(prefix='keyvalet-m6-admin-') as directory:
+    binaries = {}
     for recovery in (False,True):
         binary=Path(directory)/('recovery' if recovery else 'normal')
+        binaries[recovery] = binary
         cmd=['cc','-std=c11','-D_GNU_SOURCE','-DMBEDTLS_ALLOW_PRIVATE_ACCESS','-DCONFIG_KEYVALET_FOUNDATION=1','-DCONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=1',
              *(['-DCONFIG_KEYVALET_RECOVERY_ONLY=1'] if recovery else []),
              *(['-fsanitize=address,undefined','-fno-omit-frame-pointer'] if os.environ.get('KEYVALET_ADMIN_SANITIZE') else []),
@@ -25,3 +27,5 @@ with tempfile.TemporaryDirectory(prefix='keyvalet-m6-admin-') as directory:
              str(ROOT/'tests/m6_admin_integration_test.c'),str(ROOT/'tests/event_log_stub.c'),*[str(ROOT/f'main/{name}.c') for name in SOURCES],
              str(IDF/'components/json/cJSON/cJSON.c'),*libraries('mbedx509','mbedcrypto'),'-lpthread','-o',str(binary)]
         subprocess.run(cmd,check=True);subprocess.run([str(binary)],check=True)
+    from m6_dual_test import run
+    run(binaries, Path(directory))
