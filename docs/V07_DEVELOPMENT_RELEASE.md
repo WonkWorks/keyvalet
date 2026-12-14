@@ -1,5 +1,46 @@
 # v0.7.0 development checkpoint
 
+## Accepted dev4 checkpoint — December 13, 2026
+
+Immutable prerelease: [keyvalet-v0.7.0-dev4](https://github.com/WonkWorks/keyvalet/releases/tag/keyvalet-v0.7.0-dev4).
+Source: `8099e6264d2c6f97feaa2447a4dd12a08803c4a4`;
+tree: `b2af126ed42d69c53d200144f6eefb9a44a1ce2f`.
+Dev4 is a separate clean release identity over the corrected dev3 implementation;
+dev2/dev3 artifacts and tags are not replaced.
+
+| Role | Slot / offset | Bytes | Whole-image SHA-256 |
+| --- | --- | ---: | --- |
+| Recovery | `ota_0` / `0x10000` | 1,250,656 | `d39bff3342234c2b6d55f66882e864fab56be202a8901b0bd403de4ec0d0a349` |
+| Normal | `ota_1` / `0x290000` | 1,253,664 | `928fcd3fbf51c497dbfe0bf10a5fdd4476a1712387d8280ed715ed5764fde48d` |
+
+Pair SHA-256:
+`c60d681af73d47fb0fc5004bdefdc13e13e3c1a663a91f8de421aa7ae69f8485`.
+The published `pair.json`, `release.json`, `source-provenance.json`,
+`qualification.json` and `SHA256SUMS` pin the roles, lengths, manifests,
+source and independent byte-identical package comparison. The release has
+15 assets including both ELFs. Its unchanged bootloader SHA-256 is
+`77bdc39fe6f6307c8e5711685c79de77ebe712890214636524d219b229c52a64`;
+partition-table SHA-256 is
+`ad5968bd80275039f52efe875ee6ce7d765ab27b74b79bae8406de9383c5dfad`.
+
+The December 13 documentation checkpoint verified the published asset digests
+against retained downloaded files, their checksum inventory and provenance.
+No firmware rebuild or release modification was performed. Published
+`hardware_qualified: false` remains the honest packaging-time result, not a
+mutable record of later bench acceptance.
+
+Green's subsequent dev3 → dev4 firmware-side dual-image OTA **PASSED**, including
+fresh signed COMPLETE pair evidence. The original browser acknowledgment failed;
+TowneCore's subsequent reconciliation correction still needs physical
+requalification. See [physical result](V07_DUAL_IMAGE_OTA.md#green-physical-qualification--december-13-2026)
+and [current limitations / handoff](STATUS.md#v07-dev4-firmware-checkpoint--december-13-2026).
+This remains inhibited development firmware, not production unlock acceptance.
+
+## Historical dev1 checkpoint
+
+The remainder records dev1 preparation and its then-current blockers, not the
+current dev4 catalog, implementation or Green qualification state.
+
 Release ID: `keyvalet-v0.7.0-dev1`. This is a development prerelease, not
 physical acceptance or authorization to install firmware.
 

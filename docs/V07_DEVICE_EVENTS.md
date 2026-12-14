@@ -1,4 +1,9 @@
-# v0.7 device event contract (local implementation)
+# v0.7 device event contract
+
+Included in the published inhibited dev4 firmware; see [current acceptance and
+operational handoff](STATUS.md#v07-dev4-firmware-checkpoint--december-13-2026).
+Historical local-test results below do not claim physical Solenoid 1/Reed 1 or
+end-to-end hardware-event journal synchronization qualification.
 
 This extends the existing journal, not the operational authorization model.
 M6 normal remains structurally actuation-inhibited; recovery remains non-actuating.

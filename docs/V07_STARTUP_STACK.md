@@ -1,4 +1,12 @@
-# v0.7 startup-stack correction (local dev3 candidate)
+# v0.7 startup-stack correction (released dev3; retained in dev4)
+
+The correction was committed at
+`841d28c4d68094b23336368bc943a4b6e8718a5a` and published as dev3. Dev4 source
+`8099e6264d2c6f97feaa2447a4dd12a08803c4a4` retains the same source tree.
+Clean Normal/Recovery release builds and compiled-stack regression checks passed
+for both releases. Green subsequently booted both dev4 variants healthy/SDK
+VALID during the December 13, 2026 [dual-image OTA qualification](V07_DUAL_IMAGE_OTA.md#green-physical-qualification--december-13-2026).
+Physical runtime stack high-water margin was not independently measured.
 
 The approved dev2 Normal ELF reserves 1,280 bytes in `app_main()` and 3,952
 bytes in `keyvalet_release_init()`. Their simultaneous 5,232 bytes exceed the
@@ -94,14 +102,16 @@ checks cover record/lifecycle validation, clean-image verification, ordinary
 security restore, maintenance-pair restoration and adoption finalization. They are conservative frame
 sums, not complete SDK call-graph bounds. ROM/assembly, virtual/indirect calls,
 interrupts and deeper SDK/crypto/NVS calls prevent a complete static bound here.
-No runtime stack high-water measurement or hardware startup acceptance is claimed.
+These static checks do not measure runtime stack high-water margin. Subsequent
+Green startup acceptance is recorded above, separately from this offline evidence.
 
-## Release boundary
+## Historical candidate release boundary
 
-These are dirty-tree qualification builds with existing M6 role descriptors,
+The original candidate results were dirty-tree qualification builds with existing M6 role descriptors,
 not an approved dev3 package. A separately authorized clean checkpoint requires
 new binary/ELF hashes, full runtime build identities, manifests, provenance and
 explicit dev3 approval. Never redirect dev2 approval or replace its immutable
 assets. Physical startup/trial/rollback and stack-margin qualification remain
 required before deployment. No commit, publication or device operation is
-authorized by this document.
+authorized by this document. That candidate boundary is preserved as history;
+the current immutable release and later physical result are linked above.

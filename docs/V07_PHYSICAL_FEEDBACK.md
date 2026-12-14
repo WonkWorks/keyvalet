@@ -1,4 +1,9 @@
-# v0.7 physical feedback candidate (not deployed or released)
+# v0.7 physical feedback
+
+The implementation is included in published dev4, whose Green dual-image OTA
+qualification passed. See [current status](STATUS.md#v07-dev4-firmware-checkpoint--december-13-2026).
+This does not qualify production actuation, final power/solenoid/reed behavior
+or ABS enclosure installation. The candidate-stage record follows as history.
 
 This source-only candidate preserves M6 authorization, both structural actuation
 inhibits, firmware descriptors and the partition table. It is not a new approved

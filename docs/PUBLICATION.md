@@ -4,7 +4,22 @@ Copyright © 2026 Evan W. Cash (WonkWorks). KeyValet-owned documentation is
 GPL-3.0-or-later; see [LICENSE](../LICENSE). This is an engineering compliance
 record, not legal advice.
 
-## Current M6 development-source publication boundary — December 2, 2026
+## Current development release — December 13, 2026
+
+[Dev4](https://github.com/WonkWorks/keyvalet/releases/tag/keyvalet-v0.7.0-dev4)
+is published as an immutable prerelease at
+`8099e6264d2c6f97feaa2447a4dd12a08803c4a4`. Its accepted source and artifact
+identities are in [the release record](V07_DEVELOPMENT_RELEASE.md#accepted-dev4-checkpoint--december-13-2026).
+Green's subsequent firmware-side two-image OTA passed with fresh signed
+COMPLETE pair evidence; operational actuation remains inhibited. This is not
+production qualification or permission to install, unlock or invoke release.
+The December 13 end-of-session assignment authorizes only a reviewed
+documentation checkpoint and ordinary `origin/main` synchronization; it does
+not authorize tag movement, asset replacement, new releases or history rewrites.
+Private keys, credentials, raw device evidence and local qualification outputs
+remain excluded. Earlier publication boundaries below are historical.
+
+## Historical M6 development-source publication boundary — December 2, 2026
 
 M6 is prepared as an **inhibited development source milestone**, not a
 production-qualified firmware Release. [STATUS](STATUS.md#m6-development-milestone-acceptance--december-2-2026)

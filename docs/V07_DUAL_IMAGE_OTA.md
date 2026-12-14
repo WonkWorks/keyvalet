@@ -1,8 +1,31 @@
-# v0.7.0-dev2 dual-image OTA contract
+# v0.7 dual-image OTA contract (dev2–dev4)
 
 Development checkpoint contract. Publication is not installation approval or
 physical qualification. The published dev1 assets and source checkpoint remain
 immutable. TowneCore integration is separate.
+
+The contract introduced in dev2 remains in dev4, with the dev3
+[startup-stack correction](V07_STARTUP_STACK.md). Earlier local validation and
+integration-preparation statements below are historical. Current release pins
+are in [the dev4 release record](V07_DEVELOPMENT_RELEASE.md#accepted-dev4-checkpoint--december-13-2026).
+
+## Green physical qualification — December 13, 2026
+
+Accepted operator-reported test: Green `keyvalet-d40592aa1344`, dev3 → dev4.
+Both approved applications were independently installed, booted healthy and
+confirmed SDK VALID, then the device returned successfully to dev4 Normal.
+Fresh signed pair evidence afterward confirmed phase 3, healthy storage and
+release eligibility, with approved pair SHA-256
+`c60d681af73d47fb0fc5004bdefdc13e13e3c1a663a91f8de421aa7ae69f8485`.
+Firmware-side end-to-end dual-image OTA: **PASSED**.
+
+The original browser exchange failed at final completion acknowledgment.
+Subsequent durable signed evidence establishes firmware success, not successful
+delivery of that original acknowledgment. TowneCore's later reconciliation
+correction has not yet been physically requalified. No production solenoid
+unlock was performed; Normal/Recovery actuation inhibits remain unchanged.
+This result does not qualify arbitrary power cuts, runtime stack high-water
+margin, enclosure installation, power integrity or solenoid/reed operation.
 
 ## Compatibility and ordering
 
@@ -140,6 +163,37 @@ device/boot correlation. Reading status never repairs or writes storage.
 The existing connection-time ADMIN reconciler may persist a recovered result
 receipt for a previously signed intent; it never replays the mutation or advances
 the pair. Distinguish that bookkeeping from the read-only status request itself.
+
+### Completion ordering and uncertain acknowledgment
+
+Action 21 validates signed authorization and the proposed pair, persists ADMIN
+intent and consumes replay authorization, then revalidates during application.
+It requires selected healthy Normal, phase 2, a boot ID different from the
+initial Normal boot, both images SDK VALID, exact approved whole-image hashes
+and role markers, and the bound lifecycle/transaction. It repairs existing
+mirrors and commits/reads back COMPLETE before generating the signed outcome,
+persisting the ADMIN result and transmitting the WSS acknowledgment. It does
+not select another boot target or rewrite either application.
+
+Image verification is synchronous, including SDK verification, whole-image
+hash/capability scanning and a separate dual-marker scan. Target construction,
+application and successful receipt eligibility each validate both images.
+A client timeout or failed acknowledgment can therefore follow durable success;
+no measured completion latency or specific timeout cause is inferred here.
+
+Completion is **not a repeatable idempotent no-op**: a fresh action 21 against
+phase 3 is rejected because phase 2 is required. Never resend an uncertain
+proof. First obtain fresh signed `admin_maintenance_status`, `kind: "pair"`,
+under a VERIFY lease. Require phase 3, valid/present storage, approved pair
+metadata/hash and current release eligibility, correlated with healthy selected
+Normal. A still-incomplete valid phase-2 transaction can be considered for a
+fresh separately authorized completion without image retransfers, only after
+reconciliation and all preconditions pass. Corrupt/conflicting state fails closed.
+
+Firmware kind-1 OTA activation phase 3 means QUEUED, not pair COMPLETE.
+Ordinary firmware status and diagnostics are not substitutes for kind-3 pair
+evidence. `status.pair` is a host-decoded representation of the signed binary
+snapshot, not a literal firmware JSON field. Factory2 lacks pair-kind support.
 
 ## Release and interruption safety
 

@@ -11,13 +11,22 @@ or a publisher-operated provisioning service.
 
 ## Versions and development status
 
+- **Current v0.7 development release:** immutable
+  [keyvalet-v0.7.0-dev4](https://github.com/WonkWorks/keyvalet/releases/tag/keyvalet-v0.7.0-dev4).
+  Green's dev3 → dev4 firmware-side two-image OTA passed on December 13, 2026,
+  including both healthy SDK VALID boots and fresh signed COMPLETE pair evidence.
+  Normal remains actuation-inhibited; no production unlock was performed.
+  Browser completion reconciliation still needs physical requalification.
+  See [current status and next workstream](docs/STATUS.md#v07-dev4-firmware-checkpoint--december-13-2026)
+  and [release identities](docs/V07_DEVELOPMENT_RELEASE.md#accepted-dev4-checkpoint--december-13-2026).
 - **Hardware:** PCB v0.4.2, silkscreened on the board; not a firmware version.
-- **M6 development milestone:** inhibited `0.6.0-m6-normal` and
+- **Historical December 2 M6 milestone:** inhibited `0.6.0-m6-normal` and
   `0.6.0-m6-recovery` builds establish the guarded installation, recovery and
   management foundation. Red passed installation/readback, recovery boots and
   signed normal trial/healthy boot. Automatic rollback, hardware network OTA,
   lifecycle adoption and TowneCore-managed M6 workflows remain unqualified.
-  See the [current acceptance record](docs/STATUS.md#m6-development-milestone-acceptance--december-2-2026).
+  Those were then-outstanding qualifications, not the current dev4 OTA verdict.
+  See the [historical acceptance record](docs/STATUS.md#m6-development-milestone-acceptance--december-2-2026).
 - **Historical factory firmware:** `version.txt` and the preserved M11C binary
   report `0.5.0-m5`. M6 builds explicitly override that default; do not infer a
   software version from the PCB number.
@@ -27,19 +36,20 @@ or a publisher-operated provisioning service.
 
 Official firmware distribution uses **public, versioned GitHub Releases** in the
 configured `WonkWorks/keyvalet` repository. Source pushes and binary Release
-publication require separate authorization. The current M6 checkpoint is a
-development source milestone, not a production-qualified binary Release.
+publication require separate authorization. Dev4 is a published development
+prerelease, not a production-qualified operational release.
 [Publication boundaries and source delivery](docs/PUBLICATION.md) remain;
-no new firmware download URL or floating `latest` is configured by this pass.
+never substitute a floating `latest` for an approved immutable release.
 
-TowneCore P1's Staff Settings/KeyValet browser USB foundation is implemented,
+Historical P1 preparation: TowneCore's Staff Settings/KeyValet browser USB foundation was implemented,
 development-deployed and visually inspected. Initial provisioning targets Chrome
 on desktop with Web Serial, HTTPS, a user gesture and exclusive USB ownership.
 Physical browser-to-KeyValet flashing acceptance is **pending**, as is live
 GitHub retrieval after publication. Factory flashing stays disabled until the
 approved release URL is configured and validated. Installation, subsequent
 Improv Wi-Fi setup, TLS commissioning and operational enrollment are separate
-steps; P1 does not complete certificate operations or future OTA.
+steps; P1 did not complete certificate operations or the subsequently implemented
+dual-image OTA. Its pending statements describe that historical preparation.
 
 The historical operational capabilities below do not remove M6's unconditional
 actuation inhibit or qualify an operational M6 deployment.

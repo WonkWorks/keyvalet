@@ -1,5 +1,43 @@
 # Project Status
 
+## v0.7 dev4 firmware checkpoint — December 13, 2026
+
+Accepted immutable prerelease: [keyvalet-v0.7.0-dev4](https://github.com/WonkWorks/keyvalet/releases/tag/keyvalet-v0.7.0-dev4),
+source `8099e6264d2c6f97feaa2447a4dd12a08803c4a4`.
+The [release record](V07_DEVELOPMENT_RELEASE.md#accepted-dev4-checkpoint--december-13-2026)
+pins both application hashes, fixed roles and pair identity. Dev3 corrected the
+confirmed dev2 startup-stack defect; dev4 retains that implementation.
+
+Operator-reported Green (`keyvalet-d40592aa1344`) dev3 → dev4 end-to-end
+dual-image OTA **PASSED** on December 13, 2026: both images independently
+installed, booted healthy and reached SDK VALID; final Normal return succeeded.
+Subsequent fresh signed evidence confirmed the durable pair as phase 3, healthy,
+release-eligible and matching the approved dev4 pair identity. The original
+browser completion acknowledgment failed; this does not negate the subsequently
+verified firmware result. The separate TowneCore reconciliation correction is
+not yet physically requalified. See [pair contract and qualification](V07_DUAL_IMAGE_OTA.md#green-physical-qualification--december-13-2026).
+
+Normal retains the hard M6 actuation inhibit; Recovery remains permanently
+non-actuating. No production solenoid unlock was performed. Signed authority,
+replay and current-generation lifecycle binding remain mandatory. Durable
+[hardware events](V07_DEVICE_EVENTS.md) and [physical feedback](V07_PHYSICAL_FEEDBACK.md)
+are implemented, not evidence of completed operational qualification.
+Runtime stack high-water margin, real power-loss/NVS behavior and final
+enclosure/power/solenoid qualification remain open. Earlier records below retain
+their original dates and limitations; they are not the current OTA verdict.
+
+### Next firmware workstream
+
+Implement and qualify operational signed Tx/Rx commands: bounded Solenoid 1
+pulse with physical Reed 1 detection, hardware-event journal synchronization,
+signed status and event acknowledgments, and replay/retry handling that cannot
+duplicate actuation or accept stale commands. Follow with Lock 2/additional
+sensor validation and physical qualification for ABS enclosure installation.
+This is a handoff, not authorization to remove inhibits or operate hardware.
+Requalify TowneCore's completion reconciliation separately before claiming
+manager-side end-to-end success. Start from this documentation checkpoint and
+the unchanged dev4 release; do not rebuild or relabel accepted artifacts.
+
 ## M6 development milestone acceptance — December 2, 2026
 
 M6 is ready for a reviewed **development source milestone**, not production

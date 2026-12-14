@@ -1,6 +1,18 @@
 # M6 network OTA bench qualification
 
-## Accepted physical network OTA
+## Current dual-image result — December 13, 2026
+
+Green's dev3 → dev4 firmware-side Normal/Recovery OTA **PASSED**, including
+independent healthy SDK VALID boots, return to Normal and subsequent fresh
+signed phase-3, healthy, release-eligible pair evidence matching the approved
+dev4 pair. See [the accepted result and acknowledgment distinction](V07_DUAL_IMAGE_OTA.md#green-physical-qualification--december-13-2026)
+and [immutable artifact identities](V07_DEVELOPMENT_RELEASE.md#accepted-dev4-checkpoint--december-13-2026).
+TowneCore's subsequent completion-reconciliation correction remains physically
+unqualified. No operational solenoid unlock or new physical testing is claimed.
+The Red normal-only OTA record below is earlier acceptance, not the current
+two-image qualification boundary.
+
+## Earlier accepted physical network OTA
 
 Red completed the first genuine M6-to-M6 network OTA qualification. The saved
 operator-local evidence independently verifies the authority signatures and
