@@ -254,3 +254,11 @@ bounds after reboot, and never blindly repeat activation.
 Remaining physical gates: virgin factory/Green wizard acceptance, independent
 network restoration, deterministic automatic unconfirmed-trial rollback and final
 release acceptance. None is claimed by offline tests or candidate artifacts.
+## v0.8.0-dev1 scope note
+
+Operational Normal capability does not enable a FRESH or newly commissioned
+device. Existing signed commissioning, disabled lifecycle defaults, explicit
+channel approval and operational enablement remain unchanged. Recovery cannot
+actuate. The v0.8.0-dev1 factory package truthfully reports Normal's structural
+capability; startup verification checks it against approved package metadata,
+independently of `enabled: false`. See [release boundaries](V07_DEVELOPMENT_RELEASE.md#v080-dev1-operational-release--december-19-2026).

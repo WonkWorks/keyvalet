@@ -10,10 +10,25 @@ IDF=sdk()
 SOURCES=['bootstrap','admin_protocol','release_record','admin_service','admin_store','admin_contract','admin_usb','deauthorization_verify','maintenance','maintenance_manifest',
     'security','lifecycle','settings','settings_format','settings_schema','replay_store',
     'replay_record','replay_window','journal','journal_ring','journal_history',
-    'journal_format','journal_sync','journal_sync_contract','device_controller','control_logic',
+    'journal_format','journal_sync','journal_sync_contract','control_logic',
     'hardware_io','led_feedback','alarm_ack','lock_arbiter','unlock_contract','readiness_service','readiness',
     'diagnostic_snapshot','device_diagnostics','protocol_json','tls_material']
 with tempfile.TemporaryDirectory(prefix='keyvalet-m6-admin-') as directory:
+    # Compile the actual operational WSS parser/handler with the existing
+    # transport boundary stub, not a second implementation of UNLOCK-V3.
+    web=(ROOT/'main/web_server.c').read_text()
+    def section(start,end):
+        at=web.index(start);return web[at:web.index(end,at)]
+    wire='''#ifndef CONFIG_KEYVALET_RECOVERY_ONLY
+typedef struct {int fd;bool accepted;char code[64];} httpd_req_t;
+static int httpd_req_to_sockfd(httpd_req_t *r){return r->fd;}
+static esp_err_t ws_unlock_result(httpd_req_t *r,const char *op,const char *lock,bool accepted,const char *code){
+    (void)op;(void)lock;r->accepted=accepted;snprintf(r->code,sizeof(r->code),"%s",code);return ESP_OK;}
+'''
+    wire+=section('static const char *json_string(', 'static bool json_u64(')
+    wire+=section('static bool parse_authorization(', 'static esp_err_t handle_enroll_begin(')
+    wire+=section('static esp_err_t handle_targeted_unlock(', '\n#endif\nstatic bool add_journal_record_json(')
+    (Path(directory)/'operational_ws_handler.h').write_text(wire+'\n#endif\n')
     binaries = {}
     for recovery in (False,True):
         binary=Path(directory)/('recovery' if recovery else 'normal')
@@ -23,6 +38,7 @@ with tempfile.TemporaryDirectory(prefix='keyvalet-m6-admin-') as directory:
              *(['-fsanitize=address,undefined','-fno-omit-frame-pointer'] if os.environ.get('KEYVALET_ADMIN_SANITIZE') else []),
              '-Wall','-Wextra','-Werror','-Wno-sign-compare','-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
              '-I'+str(ROOT/'tests/maintenance_stubs'),'-I'+str(ROOT/'tests/readiness_stubs'),'-I'+str(ROOT/'tests/host_stubs'),'-I'+str(ROOT/'main'),
+             '-I'+directory,
              '-I'+str(IDF/'components/mbedtls/mbedtls/include'),'-I'+str(IDF/'components/json/cJSON'),
              str(ROOT/'tests/m6_admin_integration_test.c'),str(ROOT/'tests/event_log_stub.c'),*[str(ROOT/f'main/{name}.c') for name in SOURCES],
              str(IDF/'components/json/cJSON/cJSON.c'),*libraries('mbedx509','mbedcrypto'),'-lpthread','-o',str(binary)]

@@ -12,6 +12,7 @@
 #include "settings_schema.h"
 #include "sdkconfig.h"
 #include "release_device.h"
+#include "security.h"
 
 #define SETTINGS_MAGIC 0x4b565354U
 #define SETTINGS_NAMESPACE "keyvalet"
@@ -44,10 +45,16 @@ bool keyvalet_settings_channels_approved(void) {
 bool keyvalet_settings_operational_allowed(void)
 {
     if(keyvalet_release_blocked())return false;
-#if defined(CONFIG_KEYVALET_FOUNDATION) || defined(CONFIG_KEYVALET_RECOVERY_ONLY)
-    return false; /* No channel defaults/enablement are approved in M6. */
+#if defined(CONFIG_KEYVALET_RECOVERY_ONLY)
+    return false; /* Permanent image-role boundary, independent of settings. */
+#else
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    keyvalet_lifecycle_t lc;
+    return keyvalet_settings_healthy()&&keyvalet_security_lifecycle_get(&lc)&&
+        lc.state==KEYVALET_LC_ENROLLED&&lc.enabled&&!lc.successor_present;
 #else
     return keyvalet_settings_healthy();
+#endif
 #endif
 }
 

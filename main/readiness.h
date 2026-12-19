@@ -20,6 +20,7 @@ typedef struct {
     int fd;
     char session_id[33], origin[KEYVALET_READY_ORIGIN_BYTES];
     char challenge[65], request_id[33], authorization_id[33];
+    uint8_t ready_context_sha256[32]; /* Hash of the exact accepted READY canonical proof. */
     int64_t challenge_deadline, lease_deadline, expires_at, next_begin, next_diagnostic;
 } keyvalet_ready_client_t;
 typedef struct {

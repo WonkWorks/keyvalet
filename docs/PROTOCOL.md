@@ -488,3 +488,92 @@ Diagnostic builds accept exact allowlisted `KVTEST` commands for finite Lock 1
 or Lock 2 pulses, chirp, LED, status, safe reboot, and bounded read-only journal
 inspection. Production omits the parser. Neither build exposes arbitrary GPIO,
 flash erase, unsigned journal acknowledgment, or OTA commands.
+## v0.8.0-dev1 operational revision
+
+This section supersedes the historical M6 unconditional Normal inhibit and
+historical targeted-unlock section above for Foundation Normal. Recovery always
+rejects unlock. No published dev4 artifact or UNLOCK-V2 meaning is changed.
+
+Normal accepts only `type: "unlock"`, integer `protocol_version: 3`,
+`device_id` (full UID), `action: "UNLOCK"`, `lock_id`, `operation_id`, `nonce`,
+`issued_at`, `expires_at`, `signature`, `lifecycle_sha256`,
+`ready_context_sha256`, and optional `door_open_timeout_s`.
+Unexpected/duplicate fields are rejected. The canonical signed UTF-8 bytes are:
+
+```text
+KEYVALET-UNLOCK-V3
+<full device UID>
+<lifecycle_sha256>
+<ready_context_sha256>
+UNLOCK
+<lock_1 or lock_2>
+<door_open_timeout_s decimal, or DEFAULT when omitted>
+<operation_id>
+<nonce>
+<issued_at UTC integer seconds>
+<expires_at UTC integer seconds>
+```
+
+Every line, including the last, ends in LF. Hex is lowercase: lifecycle hash,
+READY-context hash and nonce are 64 characters; operation ID is 32. The
+signature remains raw P-256 `r || s`, 128 hex characters, verified with the
+current enrolled lifecycle's active authority key. The hash is SHA-256 of the
+canonical 512-byte lifecycle record, binding UID, installation, lifecycle epoch,
+authority/key/epoch, enablement, policy revision and transition state. An accepted
+READY-V1 result now supplies `lifecycle_sha256` and `ready_context_sha256`
+(empty on rejection); the READY proof and its canonical signature remain
+unchanged. Obtain this result over the
+authenticated device WSS connection, not from unsigned operator configuration.
+
+The context hash is SHA-256 of the exact canonical UTF-8 READY-V1 proof bytes,
+including the final LF, excluding the signature itself. This covers full UID,
+installation/lifecycle/authority/policy, boot, connection session, fresh random
+challenge, Origin, authorization ID, issue/expiry and OPERATIONAL_READY scope.
+READY IDs alone are backend-selected and may be reused, even during renewal;
+hashing the proof binds every accepted lease without duplicating those fields
+in UNLOCK-V3. The backend can independently compute it from the proof it signs.
+The requesting socket must hold that exact live READY context.
+Neither device-wide READY nor another connection's lease is sufficient. A
+lifecycle change, disconnect, expiry or revocation invalidates the context.
+A successful renewal replaces the context even when the authorization ID is
+reused; failed renewal preserves the earlier lease only until its original expiry.
+
+The existing controller transition mutex serializes dispatch against signed
+configuration/lifecycle changes. READY is locked through dispatch and refreshed
+again after durable replay consumption and authorization-journal append, directly
+before the controller's final commit. Command expiry is rechecked there too.
+No security mutex is held while entering the controller. A consumed command whose
+journal, final gate or driver fails remains consumed: do not replay it.
+Pending input observations, including dequeued/in-flight observations waiting
+for the transition mutex, block reservation and commit. Sensor-queue overflow
+latches an input fault until reboot; a lost reed observation is not treated as
+known-closed. Reboot must establish fresh input baselines before actuation.
+
+Normal additionally requires confirmed local startup health, selected/running
+SDK VALID application, healthy commissioned ENROLLED identity, enabled
+device, no staged successor, approved/enabled target channel, healthy settings,
+alarm-ack storage and output controller, and the configured reed prerequisite.
+Recovery rejects at dispatch, verifier, reservation and pulse-start boundaries.
+M5 trust and UNLOCK-V2 are not M6 operational fallback paths. Maintenance VERIFY
+does not grant READY or unlock authority; disabled devices can still use signed
+maintenance/OTA. No command enables a device implicitly.
+
+The existing replay limits remain: issue time at most 15 seconds ahead, command
+lifetime at most 120 seconds, strict expiry, and at most one durable acceptance
+per increasing UTC second across shared ADMIN/operational replay storage.
+Door timeout semantics are unchanged: DEFAULT, explicit zero, or 5–3600 seconds;
+zero suppresses only the authorized-opening reminder, never urgent alarms.
+Sensor-independent operation still requires explicit signed channel policy.
+
+The only Normal output path is the existing reserved controller commit. A
+successful response uses `PULSE_STARTED`, not a claim of completed physical
+opening. The profile requests 350 ms regardless of door timeout; the independent
+timer forces both outputs inactive. Driver failure forces inactive/fault state.
+Journal ACTUATOR events distinguish start/completion/failure; authorized intent is
+durable before pulse start and does not assert checkout or key custody.
+
+Lock 2 is GPIO3, paired with Reed 2 GPIO7 (HIGH=open). Unknown/open required
+Reed 2 blocks operation; Lock 2 never selects Lock 1 GPIO10. Unused channels
+must be explicitly disabled; firmware does not detect absent wiring. Green's
+PCB leads are installed, but the cabinet solenoid and reed are not connected or
+physically qualified. See [candidate validation](V07_DEVELOPMENT_RELEASE.md).

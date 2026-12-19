@@ -95,10 +95,11 @@ static bool signature_valid(const uint8_t key[65],const char *text,const char *s
     mbedtls_mpi_free(&r);mbedtls_mpi_free(&t);mbedtls_ecp_point_free(&q);mbedtls_ecp_group_free(&g);return ok;
 }
 static int result(char *out,size_t capacity,const keyvalet_ready_client_t *c,const char *request,
-    const char *authorization,const char *code,int64_t expiry)
+    const char *authorization,const char *code,int64_t expiry,const uint8_t *generation)
 {
-    return snprintf(out,capacity,"{\"type\":\"readiness_result\",\"protocol_version\":1,\"request_id\":\"%s\",\"session_id\":\"%s\",\"authorization_id\":\"%s\",\"accepted\":%s,\"code\":\"%s\",\"expires_at\":%" PRId64 "}",
-        request?request:"",c?c->session_id:"",authorization?authorization:"",!strcmp(code,"READY")?"true":"false",code,expiry);
+    char hash[65]="",context[65]="";if(generation&&c&&!strcmp(code,"READY")){hex(generation,32,hash);hex(c->ready_context_sha256,32,context);}
+    return snprintf(out,capacity,"{\"type\":\"readiness_result\",\"protocol_version\":1,\"request_id\":\"%s\",\"session_id\":\"%s\",\"authorization_id\":\"%s\",\"accepted\":%s,\"code\":\"%s\",\"expires_at\":%" PRId64 ",\"lifecycle_sha256\":\"%s\",\"ready_context_sha256\":\"%s\"}",
+        request?request:"",c?c->session_id:"",authorization?authorization:"",!strcmp(code,"READY")?"true":"false",code,expiry,hash,context);
 }
 int keyvalet_readiness_handle(keyvalet_readiness_t *s,int fd,const keyvalet_ready_environment_t *e,
     const char *json,size_t length,char *out,size_t capacity)
@@ -107,7 +108,7 @@ int keyvalet_readiness_handle(keyvalet_readiness_t *s,int fd,const keyvalet_read
     keyvalet_ready_client_t *c=keyvalet_readiness_client(s,fd);
     const char *code="MALFORMED",*id=NULL,*authorization=NULL;
     cJSON *root=keyvalet_protocol_parse(json,length);
-    if(!c)return cJSON_Delete(root),result(out,capacity,NULL,NULL,NULL,"SESSION_REQUIRED",0);
+    if(!c)return cJSON_Delete(root),result(out,capacity,NULL,NULL,NULL,"SESSION_REQUIRED",0,NULL);
     id=keyvalet_protocol_string(root,"request_id");
     if(!keyvalet_protocol_hex(id,16))id=NULL;
     if(e->monotonic_us-s->rate_window>=1000000){s->rate_window=e->monotonic_us;s->requests=0;}
@@ -163,12 +164,13 @@ int keyvalet_readiness_handle(keyvalet_readiness_t *s,int fd,const keyvalet_read
     int n=snprintf(canonical,sizeof(canonical),"KEYVALET-READINESS-V1\n%s\n%s\n%s\n%" PRIu64 "\n%s\n%" PRIu64 "\n%s\n%s\n%s\n%s\n%s\n%" PRId64 "\n%" PRId64 "\nOPERATIONAL_READY\n",
         uid,installation,epoch,authority_epoch,authority,revision,boot,session,challenge,origin,authorization,issued,expires);
     if(n<0||(size_t)n>=sizeof(canonical)||!signature_valid(e->lifecycle.active_key,canonical,signature)){code="INVALID_SIGNATURE";goto done;}
+    if(mbedtls_sha256((const uint8_t*)canonical,(size_t)n,c->ready_context_sha256,0)){code="TRUST_UNAVAILABLE";goto done;}
     c->ready=true;strcpy(c->authorization_id,authorization);
     int64_t seconds=expires-e->utc_s;if(seconds>60)seconds=60;
     c->expires_at=e->utc_s+seconds;
     c->lease_deadline=e->monotonic_us+seconds*1000000;
     code="READY";
 done:;
-    int response_length=result(out,capacity,c,id,authorization,code,!strcmp(code,"READY")?c->expires_at:0);
+    int response_length=result(out,capacity,c,id,authorization,code,!strcmp(code,"READY")?c->expires_at:0,s->generation);
     cJSON_Delete(root);return response_length;
 }

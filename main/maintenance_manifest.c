@@ -8,12 +8,12 @@
 const volatile uint8_t keyvalet_image_capability[64] __attribute__((used))={
     'K','V','M','6','C','A','P','1',
 #ifdef CONFIG_KEYVALET_RECOVERY_ONLY
-    2,
+    2,0,
 #else
-    1,
+    1,1,
 #endif
-    0,2,5,1,2,1,1,13,6,'v','5','.','5','.','5',0x42,2,2,1};
-void keyvalet_capability_for_variant(bool recovery,uint8_t out[64]){for(unsigned i=0;i<64;i++)out[i]=keyvalet_image_capability[i];out[8]=recovery?2:1;}
+    2,5,1,2,1,1,13,6,'v','5','.','5','.','5',0x42,3,2,1};
+void keyvalet_capability_for_variant(bool recovery,uint8_t out[64]){for(unsigned i=0;i<64;i++)out[i]=keyvalet_image_capability[i];out[8]=recovery?2:1;out[9]=recovery?0:1;}
 static bool text(const uint8_t *p,size_t n){
     size_t length=strnlen((const char*)p,n);if(!length||length==n)return false;
     for(size_t i=0;i<length;i++)if(!((p[i]>='a'&&p[i]<='z')||(p[i]>='A'&&p[i]<='Z')||(p[i]>='0'&&p[i]<='9')||p[i]=='.'||p[i]=='-'||p[i]=='_'))return false;

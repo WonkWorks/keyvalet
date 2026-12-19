@@ -1,7 +1,11 @@
 #pragma once
+#include "esp_err.h"
+/* Serialize operational dispatch with existing administrative transitions.
+ * Not a maintenance gate: only the authorized dispatcher may start pulses. */
+esp_err_t keyvalet_device_operation_begin(void);
+void keyvalet_device_operation_end(void);
 
 #include <stdbool.h>
-#include "esp_err.h"
 #include "hardware_profile.h"
 #include "input_monitor.h"
 #include "admin_contract.h"
@@ -27,7 +31,7 @@ typedef struct {
     int64_t authorized_open_until_ms[KEYVALET_LOCK_COUNT];
     int64_t expected_open_until_ms[KEYVALET_LOCK_COUNT],guard_until_ms[KEYVALET_LOCK_COUNT];
     bool guard_started[KEYVALET_LOCK_COUNT];
-    bool outputs_known;
+    bool outputs_known,inputs_current;
     keyvalet_lock_status_t outputs;
 } keyvalet_device_status_t;
 /* Internal-only; no transport invokes this until admin signing/replay exists. */

@@ -1,4 +1,5 @@
 #include <inttypes.h>
+#include "image_role.h"
 #include <stdatomic.h>
 #include <string.h>
 #include "esp_timer.h"
@@ -241,7 +242,8 @@ void app_main(void)
 #endif
     };
     const esp_err_t trial=keyvalet_trial_confirm(&health);
-    ESP_LOGI(TAG,"M6 local health/trial confirmation: %s; operational use inhibited",esp_err_to_name(trial));
+    ESP_LOGI(TAG,"M6 local health/trial confirmation: %s; actuation capability=%d; explicit enablement/READY required",
+        esp_err_to_name(trial),KEYVALET_ACTUATION_CAPABLE);
     if(keyvalet_release_adopting()){
         /* A cut after fresh trust persistence is reconciled only after this
          * normal boot has independently passed all ordinary local health gates. */

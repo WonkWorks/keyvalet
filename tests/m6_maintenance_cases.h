@@ -47,7 +47,7 @@ static void maintenance_firmware(void){
     r=operate(KV_ADMIN_FW_STAGE,p,156,0);code(r,"STATE_CONFLICT");cJSON_Delete(r);CHECK(!ota_begin_calls);
     maintenance_verify();maintenance_manifest(manifest,true,disk->apps[1]);r=maintenance_submit_manifest(manifest);code(r,"MANIFEST_INSPECTED_NOT_AUTHORIZED");cJSON_Delete(r);maintenance_payload(p,manifest);
     r=operate(KV_ADMIN_FW_RECOVERY,p,156,1);code(r,"INVALID_SIGNATURE");cJSON_Delete(r);CHECK(!boot_selections);
-    disk->apps[1][128+25]=1;maintenance_payload(p,manifest);r=operate(KV_ADMIN_FW_RECOVERY,p,156,0);code(r,"STATE_CONFLICT");cJSON_Delete(r);CHECK(!boot_selections);disk->apps[1][128+25]=2;maintenance_payload(p,manifest);
+    disk->apps[1][128+25]=1;maintenance_payload(p,manifest);r=operate(KV_ADMIN_FW_RECOVERY,p,156,0);code(r,"STATE_CONFLICT");cJSON_Delete(r);CHECK(!boot_selections);disk->apps[1][128+25]=3;maintenance_payload(p,manifest);
     disk->apps[1][128]^=1;r=operate(KV_ADMIN_FW_RECOVERY,p,156,0);code(r,"STATE_CONFLICT");cJSON_Delete(r);disk->apps[1][128]^=1;CHECK(!boot_selections&&!ota_begin_calls);
     r=operate(KV_ADMIN_FW_RECOVERY,p,156,0);code(r,"APPLIED");maintenance_admin_receipt(r,1);cJSON_Delete(r);CHECK(disk->boot==1&&disk->running==0&&boot_selections==1&&!ota_begin_calls);uint8_t record_digest[32];maintenance_record_digest(record_digest);CHECK(memcmp(record_digest,(uint8_t[32]){0},32));
     mbedtls_sha256(disk->apps[1],1024,after,0);CHECK(!memcmp(preserved,after,32));micros+=2000000;keyvalet_maintenance_tick();CHECK(restarts==1);
@@ -87,6 +87,8 @@ static void maintenance_transfer_failure(void){
     initialize();maintenance_verify();uint8_t image[1024],manifest[384],p[156];memcpy(image,disk->apps[0],1024);image[500]^=1;
     if(maintenance_failure==8)image[128+10]=1; /* Incompatible trust reader despite backend approval. */
     if(maintenance_failure==9)image[8]=2; /* Wrong actual application descriptor. */
+    if(maintenance_failure==10)image[128+9]=0; /* Approved file but inhibited Normal declaration. */
+    if(maintenance_failure==11)image[128+25]=2; /* Old reader cannot support the operational pair. */
     maintenance_manifest(manifest,false,image);cJSON *r=maintenance_submit_manifest(manifest);code(r,"MANIFEST_INSPECTED_NOT_AUTHORIZED");cJSON_Delete(r);maintenance_payload(p,manifest);r=operate(KV_ADMIN_FW_STAGE,p,156,0);code(r,"APPLIED");cJSON_Delete(r);
     if(maintenance_failure==0)image[600]^=1;
     if(maintenance_failure==1)ota_fail_write=true;

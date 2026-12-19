@@ -1,5 +1,18 @@
 # Project Status
 
+## v0.8.0-dev1 operational release checkpoint — December 19, 2026
+
+The reviewed v0.8.0-dev1 implementation introduces lifecycle/READY-bound UNLOCK-V3
+and operational Normal while permanently retaining Recovery's output prohibition.
+Release publication requires clean reproducible qualification; it grants no
+installation or enablement authority.
+See [release contract and qualification](V07_DEVELOPMENT_RELEASE.md#v080-dev1-operational-release--december-19-2026).
+This supersedes the earlier *next workstream* as implementation status only,
+not physical acceptance. Green remains operator-reported dev4/disabled; Lock 2
+and Reed 2 leads are attached to the PCB, but their remote solenoid/reed ends
+are not connected. No physical wiring, output, power or enclosure qualification
+is inferred. Dev4's accepted milestone below is unchanged.
+
 ## v0.7 dev4 firmware checkpoint — December 13, 2026
 
 Accepted immutable prerelease: [keyvalet-v0.7.0-dev4](https://github.com/WonkWorks/keyvalet/releases/tag/keyvalet-v0.7.0-dev4),

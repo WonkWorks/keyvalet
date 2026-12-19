@@ -838,3 +838,39 @@ esp_err_t keyvalet_security_authorize_and_consume(
     xSemaphoreGive(s_lock);
     return result;
 }
+
+esp_err_t keyvalet_security_unlock_v3_consume(const keyvalet_authorization_t *a,
+    const keyvalet_unlock_authorization_payload_t *p){
+#if !defined(CONFIG_KEYVALET_FOUNDATION) || defined(CONFIG_KEYVALET_RECOVERY_ONLY)
+    (void)a;(void)p;return ESP_ERR_NOT_ALLOWED;
+#else
+    if(keyvalet_release_blocked()||!s_lock||!a||!p||!a->operation_id||!a->nonce_hex||
+       !p->operation_id||!p->nonce_hex||strcmp(a->operation_id,p->operation_id)||
+       strcmp(a->nonce_hex,p->nonce_hex)||a->issued_at!=p->issued_at||a->expires_at!=p->expires_at)
+        return ESP_ERR_NOT_ALLOWED;
+    char canonical[768];int n=keyvalet_unlock_v3_canonical(canonical,sizeof(canonical),p);
+    uint8_t record[512],digest[32],expected[32],nonce[32],op_hash[32],nonce_hash[32];int64_t now;
+    if(n<0||(size_t)n>=sizeof(canonical)||!decode_hex_exact(p->lifecycle_sha256,expected,32)||
+       !decode_hex_exact(a->nonce_hex,nonce,32)||!keyvalet_time_get_utc(&now)||
+       a->issued_at<=0||a->issued_at>now+AUTH_CLOCK_SKEW_SECONDS||a->expires_at<=now||
+       a->expires_at<=a->issued_at||a->expires_at-a->issued_at>AUTH_MAX_LIFETIME_SECONDS)
+        return ESP_ERR_NOT_ALLOWED;
+    if(mbedtls_sha256((const uint8_t*)a->operation_id,32,op_hash,0)||mbedtls_sha256(nonce,32,nonce_hash,0))return ESP_FAIL;
+    xSemaphoreTake(s_lock,portMAX_DELAY);esp_err_t e=ESP_ERR_NOT_ALLOWED;
+    if(!s_ready||!s_lifecycle_loaded||!s_enrolled||s_lifecycle.state!=KEYVALET_LC_ENROLLED||
+       !s_lifecycle.enabled||s_lifecycle.successor_present||strcmp(p->device_id,s_lifecycle.uid)||
+       !keyvalet_lifecycle_encode(&s_lifecycle,record)||mbedtls_sha256(record,512,digest,0)||
+       memcmp(digest,expected,32)||keyvalet_replay_window_contains(&s_replay,op_hash,nonce_hash)||
+       verify_signature(s_lifecycle.active_key,canonical,a->signature_hex)!=ESP_OK)goto finished;
+    keyvalet_replay_window_t *next=malloc(sizeof(*next));
+    if(!next){e=ESP_ERR_NO_MEM;goto finished;}*next=s_replay;
+    if(!keyvalet_replay_window_add(next,op_hash,nonce_hash,now))e=ESP_ERR_TIMEOUT;
+    else{
+        e=keyvalet_lock_flash_begin();
+        if(e==ESP_OK){e=keyvalet_replay_store_append(op_hash,nonce_hash,now);keyvalet_lock_flash_end();}
+        if(e==ESP_OK)s_replay=*next;else s_ready=false;
+    }
+    free(next);
+finished:xSemaphoreGive(s_lock);return e;
+#endif
+}

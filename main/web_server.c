@@ -1,4 +1,5 @@
 #include "web_server.h"
+#include "image_role.h"
 
 #include <inttypes.h>
 #include <stdatomic.h>
@@ -317,7 +318,9 @@ static int build_status_json(char *output, size_t capacity, const char *message_
         kind==KEYVALET_TRUST_M5_IMPORT_REQUIRED?"M5_IMPORT_REQUIRED":kind==KEYVALET_TRUST_EMPTY?"FRESH_COMMISSIONING_REQUIRED":"INVALID");
     cJSON_AddBoolToObject(foundation,"trust_available",keyvalet_security_is_available());
     cJSON_AddBoolToObject(foundation,"settings_healthy",keyvalet_settings_healthy());
-    cJSON_AddBoolToObject(foundation,"operational_inhibited",true);
+    cJSON_AddBoolToObject(foundation,"actuation_capable",KEYVALET_ACTUATION_CAPABLE);
+    cJSON_AddBoolToObject(foundation,"operational_inhibited",!keyvalet_settings_operational_allowed()||
+        !keyvalet_settings_channels_approved()||!keyvalet_readiness_service_count());
     cJSON_AddStringToObject(foundation,"ota_transfer","NOT_IMPLEMENTED");
     cJSON_AddStringToObject(foundation,"migration","EXPLICIT_AUTHORIZATION_REQUIRED_NO_HANDLER");
 #endif
@@ -574,7 +577,12 @@ static esp_err_t handle_targeted_unlock(httpd_req_t *request, cJSON *root)
     keyvalet_lock_id_t lock;
     if (!parse_authorization(root, &authorization) ||
         !json_i64(root, "protocol_version", &protocol_version) ||
-        protocol_version != KEYVALET_UNLOCK_PROTOCOL_VERSION ||
+        protocol_version !=
+#ifdef CONFIG_KEYVALET_FOUNDATION
+            KEYVALET_OPERATIONAL_PROTOCOL_VERSION ||
+#else
+            KEYVALET_UNLOCK_PROTOCOL_VERSION ||
+#endif
         device_id == NULL || action == NULL || strcmp(action, "UNLOCK") != 0 ||
         lock_name == NULL) {
         keyvalet_journal_state(KEYVALET_EVENT_SECURITY_SUMMARY,1,0);
@@ -606,6 +614,18 @@ static esp_err_t handle_targeted_unlock(httpd_req_t *request, cJSON *root)
         .issued_at = authorization.issued_at,
         .expires_at = authorization.expires_at,
     };
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    const char *fields[]={"type","protocol_version","device_id","action","lock_id",
+        "operation_id","nonce","issued_at","expires_at","signature","lifecycle_sha256",
+        "ready_context_sha256","door_open_timeout_s"};
+    if(!keyvalet_protocol_fields(root,fields,timeout_present?13:12))
+        return ws_unlock_result(request,authorization.operation_id,lock_name,false,"MALFORMED");
+    payload.lifecycle_sha256=json_string(root,"lifecycle_sha256");
+    payload.ready_context_sha256=json_string(root,"ready_context_sha256");
+    esp_err_t executed=keyvalet_readiness_service_unlock(httpd_req_to_sockfd(request),&authorization,&payload);
+    return ws_unlock_result(request,authorization.operation_id,lock_name,executed==ESP_OK,
+        executed==ESP_OK?"PULSE_STARTED":esp_err_to_name(executed));
+#else
     bool attributed=keyvalet_readiness_service_authorized(httpd_req_to_sockfd(request));
     uint32_t reference=attributed?keyvalet_journal_operation(authorization.operation_id):0;
     if(attributed)keyvalet_journal_post(KEYVALET_EVENT_UNLOCK_RECEIVED,0,lock+1,reference,0);
@@ -631,6 +651,7 @@ static esp_err_t handle_targeted_unlock(httpd_req_t *request, cJSON *root)
     return ws_unlock_result(
         request, authorization.operation_id, lock_name, result == ESP_OK,
         result == ESP_OK ? "ACCEPTED" : esp_err_to_name(result));
+#endif
 }
 
 #endif

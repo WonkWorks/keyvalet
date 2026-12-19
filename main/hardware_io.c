@@ -251,7 +251,7 @@ static bool lock_request_valid(const keyvalet_hardware_profile_t *profile,
 static esp_err_t start_lock_pulse_locked(
     const keyvalet_hardware_profile_t *profile, keyvalet_lock_id_t lock)
 {
-#if defined(CONFIG_KEYVALET_RECOVERY_ONLY) || defined(CONFIG_KEYVALET_FOUNDATION)
+#if defined(CONFIG_KEYVALET_RECOVERY_ONLY)
     (void)profile; (void)lock;
     return ESP_ERR_NOT_ALLOWED;
 #else
@@ -274,6 +274,10 @@ static esp_err_t start_lock_pulse_locked(
 esp_err_t keyvalet_lock_pulse(const keyvalet_hardware_profile_t *profile,
                              keyvalet_lock_id_t lock)
 {
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    /* Operational M6 uses only the controller's authorized reservation path. */
+    (void)profile;(void)lock;return ESP_ERR_NOT_ALLOWED;
+#endif
     if (!lock_request_valid(profile, lock)) return ESP_ERR_INVALID_STATE;
     xSemaphoreTake(s_output_lock, portMAX_DELAY);
     if (s_maintenance || !s_safe_outputs_ready || !keyvalet_lock_arbiter_request(&s_arbiter, lock)) {
@@ -290,7 +294,7 @@ esp_err_t keyvalet_lock_pulse(const keyvalet_hardware_profile_t *profile,
 esp_err_t keyvalet_lock_reserve(const keyvalet_hardware_profile_t *profile,
                                keyvalet_lock_id_t lock)
 {
-#if defined(CONFIG_KEYVALET_RECOVERY_ONLY) || defined(CONFIG_KEYVALET_FOUNDATION)
+#if defined(CONFIG_KEYVALET_RECOVERY_ONLY)
     (void)profile; (void)lock; return ESP_ERR_NOT_ALLOWED;
 #endif
     if (!lock_request_valid(profile, lock)) return ESP_ERR_INVALID_STATE;

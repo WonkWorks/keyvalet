@@ -1,4 +1,5 @@
 #include "factory_usb.h"
+#include "image_role.h"
 #include "admin_usb.h"
 #include "admin_protocol.h"
 #include "bootstrap.h"
@@ -87,7 +88,7 @@ static bool startup_status(const uint8_t nonce[32]){
     int n=snprintf(s_export,sizeof(s_export),
         "{\"protocol\":\"FACTORY-USB-V1\",\"nonce\":\"%s\",\"uid\":\"%s\",\"boot\":\"%s\","
         "\"variant\":\"%s\",\"offset\":%u,\"image_sha256\":\"%s\",\"image_bytes\":%u,\"image_verified\":%s,"
-        "\"boot_health\":%s,\"ota_state\":%d,\"trust\":\"%s\",\"enabled\":%s,\"actuation_inhibited\":true,"
+        "\"boot_health\":%s,\"ota_state\":%d,\"trust\":\"%s\",\"enabled\":%s,\"actuation_inhibited\":" KEYVALET_ACTUATION_INHIBITED_JSON ","
         "\"installation_sha256\":\"%s\",\"authority_sha256\":\"%s\",\"lifecycle_epoch\":\"%s\",\"reboot_required\":%s}",
         nh,keyvalet_tls_device_uid(),boot,
 #ifdef CONFIG_KEYVALET_RECOVERY_ONLY

@@ -9,6 +9,15 @@
 #include "mbedtls/ecdsa.h"
 #include "mbedtls/sha256.h"
 static keyvalet_lifecycle_t policy;
+/* Isolated READY/diagnostics fixture never dispatches operational commands;
+ * the ADMIN integration fixture exercises the actual adapters end-to-end. */
+esp_err_t keyvalet_device_operation_begin(void){return ESP_ERR_NOT_ALLOWED;}
+void keyvalet_device_operation_end(void){}
+esp_err_t keyvalet_device_unlock_reserve(keyvalet_lock_id_t l,bool t,uint32_t s){(void)l;(void)t;(void)s;return ESP_ERR_NOT_ALLOWED;}
+void keyvalet_device_unlock_cancel(keyvalet_lock_id_t l){(void)l;}
+esp_err_t keyvalet_device_unlock_commit_reference(keyvalet_lock_id_t l,uint32_t r){(void)l;(void)r;return ESP_ERR_NOT_ALLOWED;}
+esp_err_t keyvalet_security_unlock_v3_consume(const keyvalet_authorization_t *a,const keyvalet_unlock_authorization_payload_t *p){(void)a;(void)p;return ESP_ERR_NOT_ALLOWED;}
+esp_err_t keyvalet_journal_append(keyvalet_event_type_t t,uint16_t f,uint32_t d){(void)t;(void)f;(void)d;return ESP_ERR_NOT_ALLOWED;}
 static bool trust=true,settings=true,present=true,clock_valid=true,tls_ready=true;
 static bool channels_approved=true;
 static bool administration_healthy=true;
@@ -42,7 +51,7 @@ const keyvalet_hardware_profile_t *keyvalet_hardware_profile(void){return &profi
 esp_err_t keyvalet_settings_get(keyvalet_settings_t *out){memset(out,0,sizeof(*out));out->schema_version=5;out->revision=9;out->channels_approved=channels_approved;return ESP_OK;}
 esp_err_t keyvalet_device_status_get(keyvalet_device_status_t *out){
     memset(out,0,sizeof(*out));out->configuration_revision=9;out->sampled_uptime_ms=mono/1000;
-    out->ack_healthy=true;out->outputs_known=true;out->outputs.phase=KEYVALET_LOCK_PHASE_READY;
+    out->ack_healthy=true;out->outputs_known=true;out->inputs_current=true;out->outputs.phase=KEYVALET_LOCK_PHASE_READY;
     out->sensor_enabled[0]=out->sensor_known[0]=out->sensor_open[0]=true;
     out->sensor_monitoring_enabled[0]=out->sensor_alarm_active[0]=out->sensor_alarm_silenced[0]=true;
     out->alarm_reason[0]=4;out->ack_used[0]=2;out->silence_until_ms[0]=mono/1000+30000;
@@ -52,7 +61,11 @@ esp_err_t keyvalet_network_status_get(keyvalet_network_status_t *out){memset(out
 esp_err_t keyvalet_tls_public_status_get(keyvalet_tls_public_status_t *out){memset(out,0,sizeof(*out));out->available=out->active=out->ready=out->writable=out->fingerprints_valid=true;out->generation=7;memset(out->spki_sha256,1,32);memset(out->leaf_sha256,2,32);memset(out->chain_sha256,3,32);return ESP_OK;}
 esp_err_t keyvalet_journal_get_stats(keyvalet_journal_stats_t *out){memset(out,0,sizeof(*out));out->record_capacity=40960;out->valid_record_count=10;out->oldest_sequence=4;out->latest_sequence=13;out->health=KEYVALET_JOURNAL_HEALTHY;out->history_healthy=true;out->history.epoch[0]=7;return ESP_OK;}
 esp_err_t keyvalet_journal_sync_get_status(keyvalet_journal_sync_status_t *out){memset(out,0,sizeof(*out));out->acknowledged_sequence=6;return ESP_OK;}
-const esp_partition_t *esp_ota_get_running_partition(void){return NULL;}
+static const esp_partition_t running_partition={0};
+bool keyvalet_bootstrap_local_health_confirmed(void){return true;}
+const esp_partition_t *esp_ota_get_running_partition(void){return &running_partition;}
+const esp_partition_t *esp_ota_get_boot_partition(void){return &running_partition;}
+esp_err_t esp_ota_get_state_partition(const esp_partition_t *p,esp_ota_img_states_t *s){(void)p;*s=ESP_OTA_IMG_VALID;return ESP_OK;}
 esp_err_t esp_partition_get_sha256(const esp_partition_t *p,unsigned char *out){(void)p;memset(out,0xab,32);return ESP_OK;}
 esp_err_t nvs_get_blob(nvs_handle_t h,const char *k,void *p,size_t *n){(void)h;(void)k;(void)p;(void)n;return ESP_ERR_NVS_NOT_FOUND;}
 esp_err_t nvs_set_blob(nvs_handle_t h,const char *k,const void *p,size_t n){(void)h;(void)k;(void)p;(void)n;writes++;return ESP_FAIL;}

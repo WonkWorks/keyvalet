@@ -1,5 +1,11 @@
 # v0.7 device event contract
 
+The v0.8.0-dev1 Normal image permits only lifecycle/READY-bound
+UNLOCK-V3 through the existing controller; Recovery stays non-actuating.
+Event IDs/storage format and factual-vs-custody semantics remain unchanged.
+The historical inhibit statements below apply to the v0.7 releases, not this
+[operational release](V07_DEVELOPMENT_RELEASE.md#v080-dev1-operational-release--december-19-2026).
+
 Included in the published inhibited dev4 firmware; see [current acceptance and
 operational handoff](STATUS.md#v07-dev4-firmware-checkpoint--december-13-2026).
 Historical local-test results below do not claim physical Solenoid 1/Reed 1 or

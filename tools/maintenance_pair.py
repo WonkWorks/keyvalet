@@ -12,6 +12,7 @@ def capability(recovery):
 
 def metadata(normal, recovery, normal_manifest, recovery_manifest):
     from maintenance_manifest import capability as reader
+    operational=normal.count(reader(False))==1
     data = bytearray(200)
     release = None
     for rec, image, manifest, at in ((False, normal, normal_manifest, 0),
@@ -33,7 +34,7 @@ def metadata(normal, recovery, normal_manifest, recovery_manifest):
         from maintenance_manifest import manifest as canonical
         partition = 'ad5968bd80275039f52efe875ee6ce7d765ab27b74b79bae8406de9383c5dfad'
         if manifest != canonical(image, rec, name.decode('ascii'), partition) or \
-                manifest[92:124] != expected_version.ljust(32, b'\0') or image.count(reader(rec)) != 1:
+                manifest[92:124] != expected_version.ljust(32, b'\0') or image.count(reader(rec,operational)) != 1:
             raise ValueError('Manifest/image/reader mismatch')
         struct.pack_into('<I', data, at, len(image))
         data[at+4:at+36] = digest

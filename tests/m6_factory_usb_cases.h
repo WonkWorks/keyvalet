@@ -1,4 +1,5 @@
 /* Included in the production USB/security fixture. No live keys or hardware. */
+#include "image_role.h"
 /* Release platform persistence is faulted separately by release_device_test.c.
  * These spies test its boundary with actual USB/FRESH/security/trust readback. */
 static bool release_model,release_bound,release_target_ok=true,release_intent_ok=true;
@@ -43,7 +44,7 @@ static void factory_status(const char *classification){
  size_t total=strtoul(answers[1],NULL,10);char digest_hex[65];strcpy(digest_hex,answers[2]);char json[1536]={0};CHECK(total<sizeof(json));
  for(size_t at=0;at<total;){size_t n=total-at;if(n>100)n=100;uint8_t read[4]={4,(uint8_t)at,(uint8_t)(at>>8),(uint8_t)n};
   CHECK(exchange(read,sizeof(read),0)&&answer_count==1);CHECK(keyvalet_admin_unhex(answers[0],(uint8_t*)json+at,n));at+=n;}
- CHECK(strstr(json,classification)&&strstr(json,uid)&&strstr(json,"\"actuation_inhibited\":true"));
+ CHECK(strstr(json,classification)&&strstr(json,uid)&&strstr(json,"\"actuation_inhibited\":" KEYVALET_ACTUATION_INHIBITED_JSON));
  uint8_t digest[32];char actual[65];mbedtls_sha256((const uint8_t*)json,total,digest,0);encode(digest,32,actual);CHECK(!strcmp(actual,digest_hex));
  cJSON *status=cJSON_Parse(json);CHECK(status);const cJSON *offset=cJSON_GetObjectItemCaseSensitive(status,"offset");CHECK(cJSON_IsNumber(offset)&&offset->valueint==partitions[RUNNING].address);
  char nh[65];encode(q+1,32,nh);CHECK(!strcmp(cJSON_GetObjectItemCaseSensitive(status,"nonce")->valuestring,nh));

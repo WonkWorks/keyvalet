@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import struct
 from bootstrap_provenance import canonical, capture, validate
-from maintenance_manifest import manifest as ota_manifest
+from maintenance_manifest import manifest as ota_manifest, capability
 from package_bootstrap import inspect
 from package_firmware import PARTITIONS, PARTITION_SHA256, checked_image, require
 
@@ -64,7 +64,7 @@ def validate_assets(blobs, release):
             and release['network_usb_protocol']=='NETWORK-USB-V1', 'Wrong geometry/capability')
     require(release['virgin_only'] is True and release['erase_all_allowed'] is False
             and release['independent_readback_required'] is True and release['installation_authorized'] is False
-            and release['actuation_inhibited'] is True, 'Unsafe installation policy')
+            and release['actuation_inhibited'] is (capability(False) not in blobs['keyvalet-m6-normal.bin']), 'Unsafe installation policy')
     require(release['virgin_check']=={'offset':0,'bytes':0x800000,'erased_byte':255}
             and release['post_write_verification']=='independent-sha256-and-erased-complement-before-reset',
             'Unsafe virgin/readback policy')
@@ -153,7 +153,7 @@ def package(normal, recovery, output, release_id):
         'initial_ota':{'recovery_sequence':1,'recovery_state':'VALID','normal_sequence':2,
                        'normal_state':'NEW','first_boot':'normal','recovery_boot_qualified':False},
         'virgin_only':True, 'erase_all_allowed':False, 'independent_readback_required':True,
-        'installation_authorized':False, 'actuation_inhibited':True,
+        'installation_authorized':False, 'actuation_inhibited':capability(False) not in blobs['keyvalet-m6-normal.bin'],
         'virgin_check':{'offset':0,'bytes':0x800000,'erased_byte':255},
         'post_write_verification':'independent-sha256-and-erased-complement-before-reset'}
     blobs['release.json'] = canonical(release); blobs['SHA256SUMS'] = sums(blobs)

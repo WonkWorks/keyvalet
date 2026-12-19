@@ -368,3 +368,10 @@ reconciliation UI. No generic signing endpoint belongs there. Firmware-side
 OTA/TLS maintenance is now implemented as documented in the linked extension;
 its TowneCore orchestration, P2D3/P2D4, physical authority-loss recovery, the commissioning wizard
 and hardware acceptance remain future work.
+## v0.8.0-dev1 scope note
+
+For v0.8.0-dev1, Normal's temporary structural inhibit
+is replaced by lifecycle/READY-bound UNLOCK-V3; Recovery's prohibition is
+permanent. Existing ADMIN enablement remains explicit and does not itself grant
+READY or unlock. See [the current operational contract](PROTOCOL.md#v080-dev1-operational-revision).
+Historical M6 non-actuation statements in this document retain their image scope.

@@ -1,4 +1,5 @@
 #include "device_diagnostics.h"
+#include "image_role.h"
 #include "cJSON.h"
 #include <inttypes.h>
 #include <stdio.h>
@@ -19,6 +20,7 @@ static cJSON *runtime_json(const keyvalet_diagnostic_sample_t *s)
         integer(o,"configuration_revision",d->configuration_revision);
         ok=ok&&cJSON_AddBoolToObject(o,"ack_storage_healthy",d->ack_healthy);
         ok=ok&&cJSON_AddBoolToObject(o,"outputs_known",d->outputs_known);
+        ok=ok&&cJSON_AddBoolToObject(o,"inputs_current",d->inputs_current);
         if(d->outputs_known){
             ok=ok&&cJSON_AddNumberToObject(o,"arbiter_phase",d->outputs.phase);
             ok=ok&&cJSON_AddNumberToObject(o,"selected_lock",d->outputs.selected+1);
@@ -56,7 +58,7 @@ static cJSON *runtime_json(const keyvalet_diagnostic_sample_t *s)
             integer(r,"guard_until_uptime_ms",d->guard_until_ms[i]>0?(uint64_t)d->guard_until_ms[i]:0);
             ok=ok&&cJSON_GetArraySize(r)==8+(int)d->outputs_known;
         }
-        ok=ok&&cJSON_GetArraySize(o)==7+3*(int)d->outputs_known;
+        ok=ok&&cJSON_GetArraySize(o)==8+3*(int)d->outputs_known;
     }
     if(!ok){cJSON_Delete(o);return NULL;}return o;
 }
@@ -109,7 +111,17 @@ int keyvalet_device_diagnostics_json(const keyvalet_diagnostic_sample_t *s,char 
             if(!r){channels_complete=false;break;}cJSON_AddBoolToObject(r,"enabled",s->settings.sensor_enabled[i]);cJSON_AddBoolToObject(r,"monitoring_enabled",s->settings.sensor_monitoring_enabled[i]);cJSON_AddStringToObject(r,"configuration_state",s->settings.sensor_enabled[i]?"ENABLED":"DISABLED");channels_complete&=cJSON_GetArraySize(r)==3;}
         channels_complete&=cJSON_GetArraySize(locks)==2&&cJSON_GetArraySize(sensors)==4;
     }
-    cJSON_AddBoolToObject(hardware,"actuation_inhibited",true);
+    cJSON_AddBoolToObject(hardware,"actuation_capable",KEYVALET_ACTUATION_CAPABLE);
+    bool target_available=false;
+    for(unsigned i=0;i<2;i++)target_available|=s->runtime_valid&&s->settings.lock_enabled[i]&&
+        !s->runtime.lock_operation_active[i]&&(!s->settings.lock_sensor_required[i]||
+        (s->settings.sensor_enabled[i]&&s->runtime.sensor_known[i]&&!s->runtime.sensor_open[i]));
+    cJSON_AddBoolToObject(hardware,"actuation_inhibited",!KEYVALET_ACTUATION_CAPABLE||
+        !s->trust_healthy||!s->lifecycle_present||s->lifecycle.state!=KEYVALET_LC_ENROLLED||
+        !s->lifecycle.enabled||s->lifecycle.successor_present||!s->settings_healthy||
+        !s->settings.channels_approved||!s->ready_clients||!s->runtime_valid||
+        !s->runtime.inputs_current||!s->runtime.ack_healthy||!s->runtime.outputs_known||
+        s->runtime.outputs.phase!=KEYVALET_LOCK_PHASE_READY||!target_available);
     cJSON_AddStringToObject(hardware,"channel_configuration",!s->settings_healthy?"SETTINGS_UNAVAILABLE":s->settings.channels_approved?"APPROVED":"AWAITING_CHANNEL_APPROVAL");
     cJSON_AddNumberToObject(wss,"connected_clients",s->connected_clients);cJSON_AddNumberToObject(wss,"ready_clients",s->ready_clients);
     cJSON_AddNumberToObject(wss,"readiness_protocol_version",1);
@@ -139,7 +151,7 @@ int keyvalet_device_diagnostics_json(const keyvalet_diagnostic_sample_t *s,char 
     bool complete=channels_complete&&cJSON_GetArraySize(root)==10&&cJSON_GetArraySize(device)==9+(int)s->app_hash_valid
         &&cJSON_GetArraySize(network)==5&&cJSON_GetArraySize(trust)==2+6*(int)s->lifecycle_present
         &&cJSON_GetArraySize(tls)==6+2*(int)s->tls.candidate+3*(int)s->tls.active+3*(int)s->tls.fingerprints_valid
-        &&cJSON_GetArraySize(hardware)==3+4*(int)s->settings_healthy&&cJSON_GetArraySize(wss)==3
+        &&cJSON_GetArraySize(hardware)==4+4*(int)s->settings_healthy&&cJSON_GetArraySize(wss)==3
         &&cJSON_GetArraySize(journal)==1+15*(int)s->journal_valid+(int)s->ack_valid&&cJSON_GetArraySize(caps)==10;
     int n=complete&&cJSON_PrintPreallocated(root,out,(int)capacity,false)?(int)strlen(out):-1;
     cJSON_Delete(root);return n;

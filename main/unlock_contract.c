@@ -4,6 +4,26 @@
 #include <stdio.h>
 #include <string.h>
 
+static bool lower_hex(const char *s,size_t n){
+    if(!s||strlen(s)!=n)return false;
+    for(size_t i=0;i<n;i++)if(!((s[i]>='0'&&s[i]<='9')||(s[i]>='a'&&s[i]<='f')))return false;
+    return true;
+}
+int keyvalet_unlock_v3_canonical(char *out,size_t size,
+    const keyvalet_unlock_authorization_payload_t *p){
+    if(!out||!p||!p->device_id||strlen(p->device_id)!=21||
+       strncmp(p->device_id,"keyvalet-",9)||!lower_hex(p->device_id+9,12)||
+       !lower_hex(p->lifecycle_sha256,64)||!lower_hex(p->ready_context_sha256,64)||
+       !lower_hex(p->operation_id,32)||!lower_hex(p->nonce_hex,64)||
+       !keyvalet_lock_id_name(p->lock)||!keyvalet_unlock_timeout_valid(p->timeout_present,p->door_open_timeout_s))return -1;
+    char timeout[16];
+    if(p->timeout_present)snprintf(timeout,sizeof(timeout),"%" PRIu32,p->door_open_timeout_s);
+    else strcpy(timeout,"DEFAULT");
+    return snprintf(out,size,"KEYVALET-UNLOCK-V3\n%s\n%s\n%s\nUNLOCK\n%s\n%s\n%s\n%s\n%" PRId64 "\n%" PRId64 "\n",
+        p->device_id,p->lifecycle_sha256,p->ready_context_sha256,
+        keyvalet_lock_id_name(p->lock),timeout,p->operation_id,p->nonce_hex,p->issued_at,p->expires_at);
+}
+
 const char *keyvalet_lock_id_name(keyvalet_lock_id_t lock)
 {
     if (lock == KEYVALET_LOCK_1) return "lock_1";

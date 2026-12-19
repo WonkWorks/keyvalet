@@ -82,7 +82,8 @@ def verify_startup(status, metadata, uid, trust='FRESH'):
             and status.get('image_sha256')==expected['sha256'] and status.get('image_bytes')==expected['bytes']
             and status.get('image_verified') is True and status.get('boot_health') is True
             and type(status.get('ota_state')) is int and status['ota_state']==2 and status.get('trust')==trust
-            and status.get('enabled') is False and status.get('actuation_inhibited') is True
+            and status.get('enabled') is False
+            and status.get('actuation_inhibited') is metadata.get('actuation_inhibited',True)
             and status.get('reboot_required') is False): raise ValueError('Factory startup evidence differs; STOP')
     hex_bytes(status['boot'],16)
     return status

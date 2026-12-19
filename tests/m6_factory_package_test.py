@@ -164,6 +164,9 @@ int main(int argc,char **argv){assert(argc==2);uint8_t initial[8192];FILE *file=
         status=dict(uid='keyvalet-001122334455',variant='normal',offset=0x290000,image_sha256='a'*64,image_bytes=128,
             image_verified=True,boot_health=True,ota_state=2,trust='FRESH',enabled=False,actuation_inhibited=True,reboot_required=False,boot='1'*32)
         verify_startup(status,metadata,status['uid'])
+        operational_metadata=dict(metadata,actuation_inhibited=False)
+        with self.assertRaises(ValueError):verify_startup(status,operational_metadata,status['uid'])
+        verify_startup(dict(status,actuation_inhibited=False),operational_metadata,status['uid'])
         for field,value in [('variant','recovery'),('offset',0x10000),('boot_health',False),('ota_state',1),('trust','RELEASED'),('enabled',True),('reboot_required',True),('image_sha256','b'*64)]:
             bad=dict(status);bad[field]=value
             with self.subTest(field=field),self.assertRaises(ValueError):verify_startup(bad,metadata,status['uid'])

@@ -24,7 +24,7 @@ with tempfile.TemporaryDirectory(prefix='keyvalet-readiness-') as directory:
              '-DCONFIG_KEYVALET_FOUNDATION=1',*(['-DCONFIG_KEYVALET_RECOVERY_ONLY=1'] if recovery else []),
              '-I'+str(ROOT/'tests/readiness_stubs'),'-I'+str(ROOT/'tests/host_stubs'),'-I'+str(ROOT/'main'),
              '-I'+str(IDF/'components/json/cJSON'),'-I'+str(IDF/'components/mbedtls/mbedtls/include'),
-             *[str(ROOT/p) for p in ['tests/readiness_fixture.c','main/readiness.c','main/protocol_json.c','main/lifecycle.c','main/replay_record.c','main/replay_window.c','main/diagnostic_snapshot.c','main/device_diagnostics.c','main/connectivity_state.c','main/journal_history.c']],
+             *[str(ROOT/p) for p in ['tests/readiness_fixture.c','main/readiness.c','main/unlock_contract.c','main/protocol_json.c','main/lifecycle.c','main/replay_record.c','main/replay_window.c','main/diagnostic_snapshot.c','main/device_diagnostics.c','main/connectivity_state.c','main/journal_history.c']],
              str(ROOT/'tests/event_log_stub.c'),str(IDF/'components/json/cJSON/cJSON.c'),*libraries('mbedcrypto'),'-lpthread','-o',str(path)]
         subprocess.run(cmd,check=True)
         f=C.CDLL(str(path))
@@ -147,7 +147,8 @@ with tempfile.TemporaryDirectory(prefix='keyvalet-readiness-') as directory:
         check(d['trust']['authority_sha256']==c['authority_sha256'])
         check(d['tls']['spki_sha256']=='01'*32 and d['tls']['leaf_certificate_sha256']=='02'*32
               and d['tls']['ordered_chain_sha256']=='03'*32)
-        check(d['hardware']['actuation_inhibited'] and d['capabilities']['journal_epoch'])
+        check(d['hardware']['actuation_capable'] and d['hardware']['actuation_inhibited'] and d['capabilities']['journal_epoch'])
+        check(d['runtime']['inputs_current']) # Fixture channels remain disabled despite READY.
         check(d['hardware']['channel_configuration']=='APPROVED' and d['hardware']['settings_schema']==5 and d['hardware']['settings_revision']=='9')
         check(all(not s['enabled'] and s['configuration_state']=='DISABLED' for s in d['hardware']['sensors'].values()))
         check(not any(x in data.lower() for x in (b'private',b'password',b'begin certificate',b'credential')))

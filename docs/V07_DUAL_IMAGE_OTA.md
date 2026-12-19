@@ -1,5 +1,16 @@
 # v0.7 dual-image OTA contract (dev2–dev4)
 
+For v0.8.0-dev1, the same transaction now supports an
+operational Normal plus permanently non-actuating Recovery. Both role-specific
+reader declarations advance to revision 3; Normal alone advertises actuation.
+Exact role/hash/manifest checks remain mandatory. This is intentionally not
+dev4 OTA-compatible: a one-time separately authorized USB installation is
+required. Future approved revision-3 pairs use the existing two-image flow,
+including disabled-device maintenance, both SDK trials and durable completion.
+See [release boundary](V07_DEVELOPMENT_RELEASE.md#v080-dev1-operational-release--december-19-2026).
+All historical dev2–dev4 results and non-actuation claims below retain their
+original image scope.
+
 Development checkpoint contract. Publication is not installation approval or
 physical qualification. The published dev1 assets and source checkpoint remain
 immutable. TowneCore integration is separate.

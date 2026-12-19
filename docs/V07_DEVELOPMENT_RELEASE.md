@@ -1,5 +1,140 @@
 # v0.7.0 development checkpoint
 
+## v0.8.0-dev1 operational release — December 19, 2026
+
+Reviewed source for immutable prerelease
+[`keyvalet-v0.8.0-dev1`](https://github.com/WonkWorks/keyvalet/releases/tag/keyvalet-v0.8.0-dev1).
+Publication is gated on two independent clean build pairs and byte-identical
+packages, binaries and ELFs. The tag and published `source-provenance.json`
+identify the exact commit/tree; `qualification.json`, `release.json`, `pair.json`
+and `SHA256SUMS` provide the final image hashes, runtime identities and pair pin.
+This record does not authorize installation, commissioning or enablement.
+Normal replaces the temporary foundation inhibit with current-lifecycle,
+connection-specific READY and [UNLOCK-V3](PROTOCOL.md#v080-dev1-operational-revision)
+authorization. Recovery remains permanently non-actuating. The old default
+`version.txt` and `0.6.0-m6-normal/recovery` SDK role descriptors are unchanged
+compatibility identifiers, not the immutable release ID.
+
+`KVM6CAP1` Normal byte 9 is now 1 (actuation supported); Recovery is 0.
+Both roles advance reader byte 25 from 2 to 3. New readers require these exact
+role-specific descriptors and hashes. In particular new Recovery can validate,
+stage and activate future approved operational Normal; new Normal can validate
+non-actuating Recovery and complete the existing pair transaction. Fixed slots,
+SDK trials, pair formats, storage codecs and signed maintenance actions do not
+change. Disabled devices remain eligible for maintenance; no automatic enablement
+is added. The existing factory metadata now derives `actuation_inhibited` from
+the actual Normal declaration, independently of disabled commissioning defaults.
+
+Dev4 cannot install these revised readers over OTA. Initial v0.8 installation
+requires separately authorized manual USB installation; clean factory install
+and recommissioning are acceptable. No preservation/migration workaround or
+hardware operation is included. The commissioned M5 bootstrap packager explicitly
+refuses operational Normal instead of labeling it inhibited. Offline factory
+validation retains explicit historical descriptor support; running v0.8 firmware
+does not accept historical inhibited readers as its new operational pair.
+
+Status distinguishes image capability, device enablement, channel policy,
+connection READY and controller/output state. Factory/ADMIN
+`actuation_inhibited` describes the structural image boundary (false for Normal,
+true for Recovery), not operational enablement. Diagnostics additionally expose
+`actuation_capable` and effective inhibition; existing enablement, READY counts,
+reed/alarm and output snapshots remain separate. No new status endpoint exists.
+
+No TowneCore integration, credentials, commissioning records or device access
+are changed. TowneCore requires separate UNLOCK-V3 signing, READY-result and
+reader/catalog integration before deployment. Runtime stack margin, physical
+cutoff/power behavior, Lock 2/Reed 2 wiring and enclosure testing remain open.
+No simulated pulse is physical qualification. Accepted dev4 evidence follows
+unchanged as history.
+
+### Precommit offline qualification
+
+Passed with pinned ESP-IDF v5.5.5 and its host mbedTLS, without hardware:
+
+- `tests/event_contract_test.py`: eleven event/feedback fixtures and six
+  integration runners, covering commissioning, READY, TLS, controller, journal,
+  ADMIN and Normal/Recovery trials. Forty event IDs remain unchanged.
+- `tests/m6_admin_test.py`, additionally with ASan/UBSan
+  (`KEYVALET_ADMIN_SANITIZE=1 ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1`):
+  actual WSS unlock parser plus lifecycle/P-256/replay/journal/controller/GPIO
+  adapters; eleven operational scenarios per variant and the 165-process
+  dual-image/power-cut/preservation matrix. SDK flash and peripherals are models.
+  Two READY connections deliberately reuse the authorization ID; cross-connection
+  and renewed-proof contexts remain distinct. Bad authority/UID/generation,
+  unknown/open reed, missing/expired/disconnected READY, disabled/unapproved
+  policy, replay/duplicates, busy/faulted controller, journal/timer failure,
+  late expiry, unconfirmed startup and in-flight input all reject without a new
+  simulated pulse. Valid Lock 2 starts once on GPIO3, not GPIO10, cuts off at
+  350 ms after disconnect, and produces channel-2 intent/start/completion facts.
+- Actual OTA staging/SDK trial/pair completion in both role processes, including
+  approved-but-incompatible actuation/reader declarations, wrong role, corrupted
+  image, signed disabled-device maintenance and interruption rejection.
+- `tests/m6_factory_package_test.py`: six tests, including retained real dev4
+  package validation (`KEYVALET_FACTORY_PACKAGE`), with no skips;
+  `tests/maintenance_pair_test.py`: four codec/capability groups.
+- `tests/m6_factory_usb_test.py`: fifty fresh-enrollment scenarios per variant.
+- `tests/release_device_test.py`: 337,121 Normal / 336,446 Recovery checks and
+  independent canonical vectors. Historical V2/new V3 vectors, pin mapping and
+  allocation-ownership checks also passed.
+
+Fresh build directories were `/tmp/keyvalet-v08-normal.433agj` and
+`/tmp/keyvalet-v08-recovery.GBbRos`, with isolated SDKCONFIG files and
+`-DCMAKE_C_FLAGS=-fstack-usage`. Use the established build commands in
+[startup-stack reproduction](V07_STARTUP_STACK.md#offline-reproduction), choosing
+new paths. These are dirty-tree qualification images, **not release assets**:
+
+| Role | Bytes | Local image SHA-256 |
+| --- | ---: | --- |
+| Normal | 1,257,056 | `7dbcbc22acdac27575a0f76931eabf6e615a11f9c57b7bdea762cd4eae7efaed` |
+| Recovery | 1,251,248 | `f5ec9508b001795d067dfafd2df0a8c7fc05ccc1a236771283435331a4521b74` |
+
+Both fit the unchanged `0x280000` slots. Actual compiled role/reader markers,
+SDK image descriptors, generated per-image manifests and pair metadata passed
+offline inspection. Both bootloaders and partition tables match the accepted
+hashes recorded below. Recovery's compiled reservation routine is a constant
+`ESP_ERR_NOT_ALLOWED` return; host tests also exercise direct/reserved calls.
+
+Both compiled startup-stack checks and six checker self-tests passed: unchanged
+effective main stack 4,096 bytes, `app_main` 1,280, release init 48, adoption
+finalization 16; selected paths retain at least 512 bytes of uncounted headroom.
+These are not complete call-graph bounds or runtime stack high-water measurements.
+Whitespace checks passed. Clean-source provenance correctly refuses these
+uncommitted builds. Release qualification must repeat the focused authorization,
+canonical-vector, permanent Recovery-denial and dual-image OTA regressions, then
+independently reproduce clean packages and compare both ELFs before publication.
+Compiler stack evidence is checked separately for both clean variants using
+`-fstack-usage`; the production build configuration is otherwise unchanged.
+The immutable release assets and release notes record the clean results, not
+the dirty-tree image identities above. No deployment, device enablement or
+physical acceptance is granted by offline qualification.
+
+### Reviewed change inventory
+
+The release changes 47 files from baseline
+`2e2867d524074bf863404888fbb4400063422626`: 20 production firmware files,
+5 capability/packaging tools, 14 contract/regression tests and 8 documentation
+files. No unrelated files were included. New files are `main/image_role.h`
+and `tests/operational_cases.h`. Final review required only documentation
+reconciliation, not a signed-contract or production-code correction.
+
+- `main/` (20): `Kconfig.projbuild`, `admin_service.c`, `app_main.c`,
+  `device_controller.c`, `device_controller.h`, `device_diagnostics.c`,
+  `factory_usb.c`, `hardware_io.c`, `image_role.h`, `maintenance_manifest.c`,
+  `readiness.c`, `readiness.h`, `readiness_service.c`, `readiness_service.h`,
+  `security.c`, `security.h`, `settings.c`, `unlock_contract.c`,
+  `unlock_contract.h`, `web_server.c`.
+- `tests/` (14): `m6_admin_integration_test.c`, `m6_admin_test.py`,
+  `m6_channels_controller_test.c`, `m6_channels_settings_test.c`,
+  `m6_factory_package_test.py`, `m6_factory_usb_cases.h`, `m6_foundation_test.py`,
+  `m6_maintenance_cases.h`, `maintenance_pair_test.py`, `operational_cases.h`,
+  `readiness_fixture.c`, `readiness_stubs/esp_ota_ops.h`, `readiness_test.py`,
+  `unlock_contract_test.c`.
+- `tools/` (5): `m6_factory_usb.py`, `maintenance_manifest.py`,
+  `maintenance_pair.py`, `package_bootstrap.py`, `package_factory.py`.
+- `docs/` (8): `M6_ADMIN_LIFECYCLE.md`, `M6_FACTORY_ENROLLMENT.md`,
+  `M6_OTA_TLS_MAINTENANCE.md`, `PROTOCOL.md`, `STATUS.md`,
+  `V07_DEVELOPMENT_RELEASE.md`, `V07_DEVICE_EVENTS.md`, `V07_DUAL_IMAGE_OTA.md`.
+
 ## Accepted dev4 checkpoint — December 13, 2026
 
 Immutable prerelease: [keyvalet-v0.7.0-dev4](https://github.com/WonkWorks/keyvalet/releases/tag/keyvalet-v0.7.0-dev4).

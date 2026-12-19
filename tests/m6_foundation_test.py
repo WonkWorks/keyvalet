@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Compile real M6 adapters; platform storage/OTA calls are explicit host mocks."""
+"""Compile real M6 adapters; Normal actuation is covered by m6_admin_test.py.
+
+Platform storage/OTA calls are explicit host mocks; Recovery denial stays here.
+"""
 import os
 from pathlib import Path
 import subprocess
@@ -18,7 +21,6 @@ with tempfile.TemporaryDirectory(prefix='keyvalet-m6-host-') as directory:
         ('bootstrap',['tests/m6_bootstrap_test.c','main/bootstrap.c'],['-I'+str(ROOT/'tests/m6_stubs'),'-DCONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=1']),
         ('recovery-trial',['tests/m6_bootstrap_test.c','main/bootstrap.c'],['-I'+str(ROOT/'tests/m6_stubs'),'-DCONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=1','-DCONFIG_KEYVALET_RECOVERY_ONLY=1']),
         ('recovery-no-actuation',['tests/m6_no_actuation_test.c','main/hardware_io.c','main/led_feedback.c','main/lock_arbiter.c','main/wifi_store.c'],['-DCONFIG_KEYVALET_RECOVERY_ONLY=1','-lpthread']),
-        ('normal-no-actuation',['tests/m6_no_actuation_test.c','main/hardware_io.c','main/led_feedback.c','main/lock_arbiter.c','main/wifi_store.c'],['-DCONFIG_KEYVALET_FOUNDATION=1','-lpthread']),
     ]:
         cmd=['cc','-std=c11','-D_GNU_SOURCE','-Wall','-Wextra','-Werror',
              '-ffunction-sections','-fdata-sections','-Wl,--gc-sections',*extra,

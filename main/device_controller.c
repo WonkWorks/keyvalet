@@ -1,6 +1,7 @@
 #include "device_controller.h"
 
 #include <stdint.h>
+#include <stdatomic.h>
 #include <string.h>
 #include "esp_log.h"
 #include "esp_system.h"
@@ -37,6 +38,10 @@ static SemaphoreHandle_t s_lock;
 #ifdef CONFIG_KEYVALET_FOUNDATION
 static SemaphoreHandle_t s_transition_lock;
 static unsigned s_input_generation;
+/* Includes an event already dequeued by the task but waiting for transition
+ * ownership; queue depth alone would miss that in-flight observation. */
+static atomic_uint s_pending_inputs;
+static atomic_bool s_input_fault;
 static const input_event_t *s_observation;
 #endif
 static keyvalet_device_status_t s_status;
@@ -108,9 +113,12 @@ static void post(input_type_t type, bool active, bool initial)
     event.observed_ms=now_ms();event.utc_valid=keyvalet_time_get_utc(&event.utc);
     event.revision=s_settings.revision;event.enabled=type==INPUT_BUTTON||s_settings.sensor_enabled[type];
     if(!event.enabled)return;
+    atomic_fetch_add(&s_pending_inputs,1);
 #endif
     if (s_queue == NULL || xQueueSend(s_queue, &event, 0) != pdTRUE){
 #ifdef CONFIG_KEYVALET_FOUNDATION
+        atomic_fetch_sub(&s_pending_inputs,1);
+        if(type!=INPUT_BUTTON)atomic_store(&s_input_fault,true);
         keyvalet_journal_capture_lost(true);
 #endif
         ESP_LOGE(TAG, "Input event queue full; type=%d", type);
@@ -536,7 +544,9 @@ static void process_input(input_event_t event)
             event.active,event.initial,time_ms);
     else button_state(event.active,event.initial,time_ms);
 #ifdef CONFIG_KEYVALET_FOUNDATION
-    s_observation=NULL;xSemaphoreGive(s_transition_lock);
+    s_observation=NULL;
+    if(atomic_load(&s_pending_inputs))atomic_fetch_sub(&s_pending_inputs,1);
+    xSemaphoreGive(s_transition_lock);
 #endif
 }
 static void controller_task(void *context)
@@ -596,6 +606,11 @@ esp_err_t keyvalet_device_status_get(keyvalet_device_status_t *status)
     if (!status || !s_lock) return ESP_ERR_INVALID_STATE;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     *status = s_status;status->sampled_uptime_ms=(uint64_t)now_ms();
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    status->inputs_current=!atomic_load(&s_input_fault)&&!atomic_load(&s_pending_inputs);
+#else
+    status->inputs_current=true;
+#endif
     memcpy(status->silence_until_ms,s_sensor_silence_deadline,sizeof(status->silence_until_ms));
     memcpy(status->authorized_open_until_ms,s_reminder_deadline,sizeof(status->authorized_open_until_ms));
     for(unsigned i=0;i<KEYVALET_LOCK_COUNT;i++){
@@ -753,7 +768,7 @@ esp_err_t keyvalet_device_unlock_reserve(keyvalet_lock_id_t lock,
     xSemaphoreTake(s_lock, portMAX_DELAY);
     if (
 #ifdef CONFIG_KEYVALET_FOUNDATION
-        !keyvalet_settings_operational_allowed()||!s_settings.channels_approved||!s_settings.lock_enabled[lock]||
+        !keyvalet_settings_operational_allowed()||atomic_load(&s_input_fault)||atomic_load(&s_pending_inputs)||!s_status.ack_healthy||!s_settings.channels_approved||!s_settings.lock_enabled[lock]||
         (s_settings.lock_sensor_required[lock]&&!s_settings.sensor_enabled[sensor])||
 #endif
         !keyvalet_operation_guard_reserve(
@@ -769,6 +784,19 @@ esp_err_t keyvalet_device_unlock_reserve(keyvalet_lock_id_t lock,
                         : s_settings.default_door_open_timeout_s;
     s_status.lock_operation_active[lock] = true;
     xSemaphoreGive(s_lock); return ESP_OK;
+}
+esp_err_t keyvalet_device_operation_begin(void){
+#if defined(CONFIG_KEYVALET_FOUNDATION) && !defined(CONFIG_KEYVALET_RECOVERY_ONLY)
+    if(!s_transition_lock||s_release_only)return ESP_ERR_NOT_ALLOWED;
+    xSemaphoreTake(s_transition_lock,portMAX_DELAY);return ESP_OK;
+#else
+    return ESP_ERR_NOT_ALLOWED;
+#endif
+}
+void keyvalet_device_operation_end(void){
+#if defined(CONFIG_KEYVALET_FOUNDATION) && !defined(CONFIG_KEYVALET_RECOVERY_ONLY)
+    xSemaphoreGive(s_transition_lock);
+#endif
 }
 void keyvalet_device_unlock_cancel(keyvalet_lock_id_t lock)
 {
@@ -795,7 +823,7 @@ esp_err_t keyvalet_device_unlock_commit_reference(keyvalet_lock_id_t lock,uint32
     xSemaphoreTake(s_lock, portMAX_DELAY);
     if (
 #ifdef CONFIG_KEYVALET_FOUNDATION
-        !keyvalet_settings_operational_allowed()||!s_settings.channels_approved||!s_settings.lock_enabled[lock]||
+        !keyvalet_settings_operational_allowed()||atomic_load(&s_input_fault)||atomic_load(&s_pending_inputs)||!s_status.ack_healthy||!s_settings.channels_approved||!s_settings.lock_enabled[lock]||
         (s_settings.lock_sensor_required[lock]&&(!s_settings.sensor_enabled[sensor]||!s_status.sensor_known[sensor]))||
 #endif
         !keyvalet_operation_guard_active(&s_operation_guard[lock]) ||

@@ -67,6 +67,23 @@ class Pair(unittest.TestCase):
             bad = bytearray(raw);bad[at] ^= 1
             with self.subTest(at=at),self.assertRaises(ValueError):pair.decode_status(bad)
 
+    def test_operational_reader_roles(self):
+        self.assertEqual(capability(False)[8:10],bytes([1,1]))
+        self.assertEqual(capability(True)[8:10],bytes([2,0]))
+        self.assertEqual(capability(False)[25],3)
+        self.assertEqual(capability(True)[25],3)
+        for rec in (False,True):
+            wrong=bytearray(capability(rec));wrong[9]^=1
+            image=b'future-approved-image'+bytes(wrong)+pair.capability(rec)
+            with self.assertRaises(ValueError):manifest(image,rec,'keyvalet-v0.8.0-test',PARTITION)
+            image=capability(rec)+capability(rec,False)*2
+            with self.assertRaises(ValueError):manifest(image,rec,'ambiguous-reader',PARTITION)
+        # Historical decoding is explicit and never relabels old Normal capable.
+        old=[b'old'+capability(rec,False)+pair.capability(rec) for rec in (False,True)]
+        old_manifests=[manifest(image,rec,'old-approved',PARTITION) for rec,image in zip((False,True),old)]
+        self.assertEqual(len(pair.metadata(*old,*old_manifests)),200)
+        with self.assertRaises(ValueError):pair.metadata(self.images[0],old[1],self.manifests[0],old_manifests[1])
+
 
 if __name__ == '__main__':
     unittest.main()

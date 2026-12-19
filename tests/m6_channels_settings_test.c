@@ -8,6 +8,7 @@
 #include "replay_record.h"
 static uint8_t disk[128],pending[128];static size_t disk_n,pending_n;
 static unsigned fault,writes,checks;
+bool keyvalet_security_lifecycle_get(keyvalet_lifecycle_t *lc){(void)lc;return false;}
 #define CHECK(x) do{assert(x);checks++;}while(0)
 SemaphoreHandle_t xSemaphoreCreateMutex(void){SemaphoreHandle_t m=malloc(sizeof(*m));assert(!pthread_mutex_init(m,NULL));return m;}
 int xSemaphoreTake(SemaphoreHandle_t m,unsigned timeout){(void)timeout;return pthread_mutex_lock(m)==0;}

@@ -1,5 +1,12 @@
 # M6 authenticated OTA and LAN TLS renewal
 
+The v0.8.0-dev1 operational release advances the exact reader declaration at byte 25
+to 3 for both roles, with actuation byte 9 set to 1 only in Normal. Historical
+revision-2/non-actuation declarations below describe dev4 and earlier images.
+The OTA wire format and storage readers stay unchanged; compatibility hashes
+now bind the new role-specific declarations. See [initial transition and
+future-pair support](V07_DEVELOPMENT_RELEASE.md#v080-dev1-operational-release--december-19-2026).
+
 The legacy normal-only path below is preserved. The appended, explicit dev2
 dual-image commands and verified-pair release gate are specified in
 [V07_DUAL_IMAGE_OTA.md](V07_DUAL_IMAGE_OTA.md); they require new firmware and

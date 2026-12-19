@@ -57,7 +57,7 @@ int main(void){
     advance(350);assert(!gpio[10]&&!gpio[3]);advance(2000);
     /* Queue saturation is bounded and distinct from journal append loss. */
     for(unsigned i=0;i<17;i++)button_cb(false,false);
-    assert(queued==16&&lost_queue==1&&!lost_append);queued=0;
+    assert(queued==16&&lost_queue==1&&!lost_append);queued=0;atomic_store(&s_pending_inputs,0); /* Fixture discards captured button queue. */
     op=operation();op.settings.sensor_enabled[2]=true;op.settings.sensor_monitoring_enabled[2]=true;
     assert(keyvalet_device_configure(&op,verify,&op)==ESP_OK);
     sensor_observed(2,false,true,s_input_generation);assert(queued==1);process_input(captured[0]);queued=0;

@@ -37,7 +37,8 @@ def inspect(build, variant):
     descriptor = image.segments[0].data
     require(descriptor[16:48].split(b'\0')[0].decode() == version, 'Actual image version differs')
     require(0 < app.stat().st_size <= 0x280000, 'Application exceeds slot')
-    require(app.read_bytes().count(capability(variant=='recovery'))==1, 'Missing/ambiguous maintenance compatibility declaration')
+    require(sum(app.read_bytes().count(c) for c in {capability(variant=='recovery'),capability(variant=='recovery',False)})==1,
+            'Missing/ambiguous maintenance compatibility declaration')
     require(app.read_bytes().count(bootstrap_capability(variant=='recovery'))==1,
             'Missing/ambiguous protected bootstrap USB capability')
     require(0 < boot.stat().st_size and (boot.stat().st_size + 4095)//4096*4096 <= 0x8000, 'Bootloader erase extent overlaps table')
@@ -46,6 +47,8 @@ def inspect(build, variant):
 def package(normal, recovery, output, release_id=None):
     require(not output.exists(), 'Output must be new; never overwrite historical artifacts')
     normal_app, boot = inspect(normal, 'normal'); recovery_app, recovery_boot = inspect(recovery, 'recovery')
+    require(capability(False) not in normal_app.read_bytes(),
+            'Operational Normal requires factory packaging; legacy commissioned bootstrap is inhibited-only')
     provenance={'schema':'keyvalet-bootstrap-provenance-v1',
                 'normal':capture(normal,'normal'),'recovery':capture(recovery,'recovery')}
     require(sha(boot) == sha(recovery_boot), 'Normal/recovery bootloaders differ')
