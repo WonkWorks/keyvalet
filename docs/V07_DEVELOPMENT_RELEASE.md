@@ -1,5 +1,22 @@
 # v0.7.0 development checkpoint
 
+## v0.8.0-dev2 connectivity-stack correction — December 24, 2026
+
+Release target: immutable
+[`keyvalet-v0.8.0-dev2`](https://github.com/WonkWorks/keyvalet/releases/tag/keyvalet-v0.8.0-dev2).
+Only the READY service's mutex-owned scratch lifetime changes in production;
+the connectivity task remains 2,048 bytes. Fresh authorization, revocation,
+UNLOCK-V3, fixed-role reader-3 capabilities, storage and partition contracts are
+unchanged. See [review and compiler/test evidence](V08_CONNECTIVITY_STACK.md).
+The release must reproduce two clean Normal/Recovery build pairs and both ELFs;
+published provenance, qualification, checksum and pair assets are the final
+source/image identities. Prior releases are not replaced.
+
+The [proposed Green retirement/CLI/recommissioning procedure](V08_GREEN_RECOVERY.md)
+requires separate approval. No board or backend action accompanies publication;
+the original generation-3 BIND outcome remains unknown. Runtime stack and physical
+qualification remain separate from the passing offline checks.
+
 ## v0.8.0-dev1 operational release — December 19, 2026
 
 Reviewed source for immutable prerelease

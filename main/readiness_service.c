@@ -95,16 +95,20 @@ bool keyvalet_readiness_service_binding(int fd,char boot[33],char session[33]){
 }
 static void environment(keyvalet_ready_environment_t *e)
 {
+    /* refresh() callers hold s_lock. Keep these full status snapshots off the
+     * 2 KiB connectivity task stack, including while SDK OTA reads are nested.
+     * They are overwritten on every refresh, never cached authorization. */
+    static keyvalet_journal_stats_t journal;
+    static keyvalet_tls_status_t tls;
     memset(e,0,sizeof(*e));e->trust_healthy=keyvalet_security_is_available();
     e->settings_healthy=keyvalet_settings_healthy();e->lifecycle_present=keyvalet_security_lifecycle_get(&e->lifecycle);
     e->channels_approved=keyvalet_settings_channels_approved();
-    keyvalet_journal_stats_t journal;
     e->administration_healthy=keyvalet_admin_store_healthy()&&keyvalet_maintenance_operational_safe()&&keyvalet_journal_get_stats(&journal)==ESP_OK&&journal.history_healthy&&keyvalet_history_bound(&journal.history)&&journal.health!=KEYVALET_JOURNAL_UNAVAILABLE;
     const esp_partition_t *run=esp_ota_get_running_partition();esp_ota_img_states_t ota;
     e->administration_healthy=e->administration_healthy&&keyvalet_bootstrap_local_health_confirmed()&&
         run&&run==esp_ota_get_boot_partition()&&esp_ota_get_state_partition(run,&ota)==ESP_OK&&ota==ESP_OTA_IMG_VALID;
     e->clock_valid=keyvalet_time_get_utc(&e->utc_s);e->monotonic_us=esp_timer_get_time();
-    keyvalet_tls_status_t tls;keyvalet_tls_status_get(&tls);e->connected=s_connected&&tls.ready&&!keyvalet_web_server_tls_activation_pending();
+    keyvalet_tls_status_get(&tls);e->connected=s_connected&&tls.ready&&!keyvalet_web_server_tls_activation_pending();
 #ifdef CONFIG_KEYVALET_RECOVERY_ONLY
     e->recovery=true;
 #endif
@@ -158,7 +162,10 @@ void keyvalet_readiness_service_disconnect(int fd)
 size_t keyvalet_readiness_service_count(void)
 {
     if(!s_lock)return 0;
-    keyvalet_ready_environment_t e;xSemaphoreTake(s_lock,portMAX_DELAY);size_t count=refresh(&e);xSemaphoreGive(s_lock);return count;
+    /* Private poll scratch, accessed only while s_lock is held. Other service
+     * calls retain their invocation-owned environment and the same fresh gates. */
+    static keyvalet_ready_environment_t e;
+    xSemaphoreTake(s_lock,portMAX_DELAY);size_t count=refresh(&e);xSemaphoreGive(s_lock);return count;
 }
 bool keyvalet_readiness_service_authorized(int fd)
 {

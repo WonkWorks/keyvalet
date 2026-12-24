@@ -1,5 +1,18 @@
 # Project Status
 
+## v0.8.0-dev2 correction checkpoint — December 24, 2026
+
+Dev1's 2 KiB connectivity task can exhaust its stack in synchronous READY
+evaluation; journal binding can expose deeper OTA reads. The correction moves
+large temporary snapshots under the existing READY mutex without increasing the
+stack or weakening authorization. Both role builds and focused offline
+regressions pass; immutable publication requires clean reproducible packages.
+See [failure/correction evidence](V08_CONNECTIVITY_STACK.md) and
+[Green recovery proposal](V08_GREEN_RECOVERY.md). No hardware/backend operation
+is authorized by publication. Generation 3's uncertain BIND intent/audit must be
+preserved even if separately authorized retirement/factory/recommissioning is
+chosen. Existing physical acceptance claims below retain their original scope.
+
 ## v0.8.0-dev1 operational release checkpoint — December 19, 2026
 
 The reviewed v0.8.0-dev1 implementation introduces lifecycle/READY-bound UNLOCK-V3

@@ -21,6 +21,8 @@ esp_err_t keyvalet_journal_append(keyvalet_event_type_t t,uint16_t f,uint32_t d)
 static bool trust=true,settings=true,present=true,clock_valid=true,tls_ready=true;
 static bool channels_approved=true;
 static bool administration_healthy=true;
+static bool journal_bound=true,local_health=true,selected_running=true,ota_valid=true;
+static unsigned boot_reads,state_reads;
 bool keyvalet_admin_store_healthy(void){return administration_healthy;}
 bool keyvalet_maintenance_operational_safe(void){return true;}
 static int64_t utc=1800000000,mono=1000000;
@@ -59,13 +61,13 @@ esp_err_t keyvalet_device_status_get(keyvalet_device_status_t *out){
 }
 esp_err_t keyvalet_network_status_get(keyvalet_network_status_t *out){memset(out,0,sizeof(*out));out->connected=s_connected;out->available=true;if(s_connected)strcpy(out->ip_address,"192.0.2.28");return ESP_OK;}
 esp_err_t keyvalet_tls_public_status_get(keyvalet_tls_public_status_t *out){memset(out,0,sizeof(*out));out->available=out->active=out->ready=out->writable=out->fingerprints_valid=true;out->generation=7;memset(out->spki_sha256,1,32);memset(out->leaf_sha256,2,32);memset(out->chain_sha256,3,32);return ESP_OK;}
-esp_err_t keyvalet_journal_get_stats(keyvalet_journal_stats_t *out){memset(out,0,sizeof(*out));out->record_capacity=40960;out->valid_record_count=10;out->oldest_sequence=4;out->latest_sequence=13;out->health=KEYVALET_JOURNAL_HEALTHY;out->history_healthy=true;out->history.epoch[0]=7;return ESP_OK;}
+esp_err_t keyvalet_journal_get_stats(keyvalet_journal_stats_t *out){memset(out,0,sizeof(*out));out->record_capacity=40960;out->valid_record_count=10;out->oldest_sequence=4;out->latest_sequence=13;out->health=KEYVALET_JOURNAL_HEALTHY;out->history_healthy=true;out->history.epoch[0]=journal_bound?7:0;return ESP_OK;}
 esp_err_t keyvalet_journal_sync_get_status(keyvalet_journal_sync_status_t *out){memset(out,0,sizeof(*out));out->acknowledged_sequence=6;return ESP_OK;}
 static const esp_partition_t running_partition={0};
-bool keyvalet_bootstrap_local_health_confirmed(void){return true;}
+bool keyvalet_bootstrap_local_health_confirmed(void){return local_health;}
 const esp_partition_t *esp_ota_get_running_partition(void){return &running_partition;}
-const esp_partition_t *esp_ota_get_boot_partition(void){return &running_partition;}
-esp_err_t esp_ota_get_state_partition(const esp_partition_t *p,esp_ota_img_states_t *s){(void)p;*s=ESP_OTA_IMG_VALID;return ESP_OK;}
+const esp_partition_t *esp_ota_get_boot_partition(void){boot_reads++;return selected_running?&running_partition:NULL;}
+esp_err_t esp_ota_get_state_partition(const esp_partition_t *p,esp_ota_img_states_t *s){(void)p;state_reads++;*s=ota_valid?ESP_OTA_IMG_VALID:ESP_OTA_IMG_PENDING_VERIFY;return ESP_OK;}
 esp_err_t esp_partition_get_sha256(const esp_partition_t *p,unsigned char *out){(void)p;memset(out,0xab,32);return ESP_OK;}
 esp_err_t nvs_get_blob(nvs_handle_t h,const char *k,void *p,size_t *n){(void)h;(void)k;(void)p;(void)n;return ESP_ERR_NVS_NOT_FOUND;}
 esp_err_t nvs_set_blob(nvs_handle_t h,const char *k,const void *p,size_t n){(void)h;(void)k;(void)p;(void)n;writes++;return ESP_FAIL;}
@@ -79,6 +81,7 @@ void fixture_reset(void){
     memset(policy.installation,1,32);memset(policy.lifecycle_epoch,2,16);memset(policy.transition,3,16);
     point(&key,policy.active_key);assert(!mbedtls_sha256(policy.active_key,65,policy.active_fingerprint,0));
     trust=settings=present=clock_valid=tls_ready=channels_approved=administration_healthy=true;utc=1800000000;mono=1000000;writes=0;
+    journal_bound=local_health=selected_running=ota_valid=true;boot_reads=state_reads=0;
     keyvalet_readiness_service_network(true);
 }
 int fixture_connect(int fd,const char *origin){return keyvalet_readiness_service_connect(fd,origin);}
@@ -86,6 +89,13 @@ void fixture_disconnect(int fd){keyvalet_readiness_service_disconnect(fd);}
 void fixture_network(int connected){keyvalet_readiness_service_network(connected);}
 void fixture_revoke(void){keyvalet_readiness_service_revoke();}
 unsigned fixture_count(void){return keyvalet_readiness_service_count();}
+void fixture_poll_gate(unsigned gate){
+    xSemaphoreTake(s_lock,portMAX_DELAY);
+    journal_bound=gate!=1;local_health=gate!=2;selected_running=gate!=3;ota_valid=gate!=4;
+    xSemaphoreGive(s_lock);
+}
+unsigned fixture_boot_reads(void){return boot_reads;}
+unsigned fixture_state_reads(void){return state_reads;}
 int fixture_authorized(int fd){return keyvalet_readiness_service_authorized(fd);}
 unsigned fixture_writes(void){return writes;}
 void fixture_advance(int seconds){utc+=seconds;mono+=(int64_t)seconds*1000000;}
@@ -108,14 +118,17 @@ const char *fixture_sign(const char *message,int bad){
 }
 int fixture_led(unsigned phase){return keyvalet_connectivity_led_on(s_connected,true,true,fixture_count(),phase);}
 const char *fixture_disconnected_diagnostics(void){
-    keyvalet_ready_environment_t e;environment(&e);assert(capture(&e,0)>0);return s_workspace;
+    xSemaphoreTake(s_lock,portMAX_DELAY);
+    keyvalet_ready_environment_t e;environment(&e);assert(capture(&e,0)>0);
+    xSemaphoreGive(s_lock);return s_workspace;
 }
 static unsigned allocations_left;
 static void *limited_malloc(size_t size){if(!allocations_left)return NULL;allocations_left--;return malloc(size);}
 int fixture_capture_failure(unsigned after){
+    xSemaphoreTake(s_lock,portMAX_DELAY);
     keyvalet_ready_environment_t e;environment(&e);allocations_left=after;
     cJSON_Hooks hooks={.malloc_fn=limited_malloc,.free_fn=free};cJSON_InitHooks(&hooks);
-    int n=capture(&e,0);cJSON_InitHooks(NULL);return n;
+    int n=capture(&e,0);cJSON_InitHooks(NULL);xSemaphoreGive(s_lock);return n;
 }
 int fixture_snapshot_oversize(void){
     keyvalet_diagnostic_snapshot_t *snapshot;

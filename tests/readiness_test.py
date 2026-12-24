@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from host_dependencies import sdk, libraries
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -50,11 +51,43 @@ with tempfile.TemporaryDirectory(prefix='keyvalet-readiness-') as directory:
         identity=json.loads(f.fixture_identity(10));check(identity['connection_state']=='CONNECTED_UNVERIFIED')
         check('trust' not in identity and 'network' not in identity and 'tls' not in identity)
         check(f.fixture_count()==0 and f.fixture_led(0)==0)
+        # The LED poll does fresh OTA reads only after the durable journal gate.
+        # No binding operation is submitted by this platform-state fixture.
+        reset();f.fixture_poll_gate(1)
+        check(f.fixture_count()==0 and f.fixture_boot_reads()==0 and f.fixture_state_reads()==0)
+        f.fixture_poll_gate(0)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            counts=list(pool.map(lambda _:f.fixture_count(),range(128)))
+        check(counts==[0]*128)
+        check(f.fixture_boot_reads()==128 and f.fixture_state_reads()==128 and f.fixture_writes()==0)
         if recovery:
             check(begin()['code']=='DISABLED')
             check(send({'type':'diagnostics_begin','protocol_version':1,'request_id':'33'*16})['code']=='NOT_AUTHORIZED')
             check(f.fixture_count()==0 and f.fixture_writes()==0)
             continue
+        for gate in (1,2,3,4):
+            reset();check(send(proof(begin()))['accepted'])
+            f.fixture_poll_gate(gate)
+            check(f.fixture_count()==0 and not f.fixture_authorized(10) and f.fixture_writes()==0)
+            f.fixture_poll_gate(0)
+            check(f.fixture_count()==0) # Returning health never restores an old lease.
+        reset();check(send(proof(begin()))['accepted'])
+        def concurrent_poll():
+            for _ in range(64):
+                assert f.fixture_count() in (0,1)
+                assert f.fixture_authorized(10) in (0,1)
+        def concurrent_revoke():
+            for gate in (1,2,3,4)*8:
+                f.fixture_poll_gate(gate)
+                f.fixture_network(0) # Revoke under the same production mutex.
+                f.fixture_poll_gate(0)
+                f.fixture_network(1)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            tasks=[pool.submit(concurrent_poll) for _ in range(3)]
+            tasks.append(pool.submit(concurrent_revoke))
+            for task in tasks:task.result()
+        check(f.fixture_count()==0 and not f.fixture_authorized(10) and f.fixture_writes()==0)
+        reset()
         for field,code in ((0,'DISABLED'),(1,'NOT_ENROLLED'),(2,'NOT_ENROLLED'),
                            (3,'TRUST_UNAVAILABLE'),(4,'SETTINGS_UNAVAILABLE'),(8,'CLOCK_REQUIRED'),(9,'DISABLED'),(11,'AWAITING_CHANNEL_APPROVAL'),(12,'SECURITY_STORAGE_UNAVAILABLE')):
             reset();f.fixture_policy(field);check(begin()['code']==code and f.fixture_count()==0)
