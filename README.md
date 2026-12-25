@@ -11,13 +11,18 @@ or a publisher-operated provisioning service.
 
 ## Versions and development status
 
-- **Current v0.7 development release:** immutable
+- **Current development prerelease:** immutable
+  [keyvalet-v0.8.0-dev3](https://github.com/WonkWorks/keyvalet/releases/tag/keyvalet-v0.8.0-dev3).
+  Normal requires [UNLOCK-V4](docs/PROTOCOL.md#foundation-normal-unlock-v4).
+  Recovery prohibits actuation. See [release identities](docs/V07_DEVELOPMENT_RELEASE.md#v080-dev3-unlock-v4)
+  and [dev2 OTA prerequisites](docs/V07_DUAL_IMAGE_OTA.md#green-v080-dev2-to-v080-dev3).
+- **Historical v0.7 development release:** immutable
   [keyvalet-v0.7.0-dev4](https://github.com/WonkWorks/keyvalet/releases/tag/keyvalet-v0.7.0-dev4).
   Green's dev3 → dev4 firmware-side two-image OTA passed on December 13, 2026,
   including both healthy SDK VALID boots and fresh signed COMPLETE pair evidence.
   Normal remains actuation-inhibited; no production unlock was performed.
   Browser completion reconciliation still needs physical requalification.
-  See [current status and next workstream](docs/STATUS.md#v07-dev4-firmware-checkpoint--december-13-2026)
+  See [historical status](docs/STATUS.md#v07-dev4-firmware-checkpoint--december-13-2026)
   and [release identities](docs/V07_DEVELOPMENT_RELEASE.md#accepted-dev4-checkpoint--december-13-2026).
 - **Hardware:** PCB v0.4.2, silkscreened on the board; not a firmware version.
 - **Historical December 2 M6 milestone:** inhibited `0.6.0-m6-normal` and
@@ -36,8 +41,8 @@ or a publisher-operated provisioning service.
 
 Official firmware distribution uses **public, versioned GitHub Releases** in the
 configured `WonkWorks/keyvalet` repository. Source pushes and binary Release
-publication require separate authorization. Dev4 is a published development
-prerelease, not a production-qualified operational release.
+publication require separate authorization. Physical acceptance of v0.8.0-dev3
+remains pending.
 [Publication boundaries and source delivery](docs/PUBLICATION.md) remain;
 never substitute a floating `latest` for an approved immutable release.
 

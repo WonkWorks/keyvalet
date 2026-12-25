@@ -1,4 +1,56 @@
-# v0.7 dual-image OTA contract (dev2–dev4)
+# Dual-image OTA contract
+
+## Green v0.8.0-dev2 to v0.8.0-dev3
+
+The [UNLOCK-V4 release](V07_DEVELOPMENT_RELEASE.md#v080-dev3-unlock-v4)
+uses the same reader 3, maintenance format 2, role descriptors, storage
+schemas and flash geometry as v0.8.0-dev2. Green's last recorded identity
+is `keyvalet-d40592aa1344`, generation 4, Primary Lock 2 / Reed 2.
+Confirm those facts from fresh signed evidence before an authorized update.
+Use authenticated OTA. The reader-2 replacement requirement below applies
+to v0.7.0-dev4. A healthy dev2 installation needs no retirement or pairing.
+
+1. In TowneCore Settings → KeyValet, an OPS_MANAGER must verify and approve
+   the exact immutable dev3 release. Retain dev2 approval for the installed
+   source. Verify the approval readback and the full source commit. The
+   matching TowneCore commit `e5c2799` requires exactly one approved release
+   for that source. Plan a maintenance window with access suspended.
+2. Reconcile custody and outstanding operations, confirm closure and finish
+   journal ingestion and acknowledgements. Record the accepted identity,
+   generation, TLS and authority fingerprints, lifecycle, channel revision
+   and masks, reminder policy, journal epoch and ACK cursor. Disable key
+   access by signed ADMIN and verify the disabled state. This increments
+   policy revision. Keep the disabled lifecycle and cursor fixed throughout
+   OTA. Avoid concurrent changes, including ACK, binding and provisioning.
+3. Under Manage Devices → Green → Firmware Update, choose
+   `keyvalet-v0.8.0-dev3` explicitly. Check device firmware. Require approved
+   dev2 Normal, healthy storage, SDK VALID, no pending transaction and the
+   expected recovery image. Stop on mismatch. Use Install approved firmware
+   with separate authorization. The signed workflow records the installed
+   source and preservation baseline before mutation.
+4. Follow actions 10, 11, 12, 17, 18, 19, 20 and 21 below. Confirm the old
+   Recovery before staging new Normal, then confirm new Normal before
+   replacing Recovery. Require a fresh boot identity, exact role and build,
+   local health and SDK VALID at every boot. After the return to Normal,
+   verify signed phase 3, release eligibility and both exact images.
+5. Compare the post-update evidence against the disabled baseline. Require
+   unchanged commissioning, credentials, configuration, epoch and cursor.
+   Boot and maintenance events can advance the produced sequence. Reconcile
+   any uncertainty through signed inspection. Stop on loss, gaps, storage
+   degradation or preservation drift. Never repeat a write blindly.
+6. Deploy and promote TowneCore `e5c2799` through its guarded deployment
+   procedure before restoring access. Verify canonical Staff Origin,
+   current identity, healthy journal, approved Normal, `unlock_v4` and
+   Primary CLOSED. Restore the prior enablement through separate signed
+   ADMIN if authorized, checking the new policy revision. Obtain fresh READY
+   and complete [physical acceptance](STATUS.md#physical-acceptance-pending).
+
+The old Normal disappears during the first application write. After pair
+begin, legacy Recovery is outside the supported fallback contract. Keep
+power stable and use the recorded phase for reconciliation. Factory metadata,
+bootloader and partition-table assets are outside the OTA write plan.
+
+## Earlier releases
 
 For v0.8.0-dev1, the same transaction now supports an
 operational Normal plus permanently non-actuating Recovery. Both role-specific

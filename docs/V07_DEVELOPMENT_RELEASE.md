@@ -1,4 +1,45 @@
-# v0.7.0 development checkpoint
+# Development releases
+
+## v0.8.0-dev3 UNLOCK-V4
+
+[Immutable prerelease](https://github.com/WonkWorks/keyvalet/releases/tag/keyvalet-v0.8.0-dev3)
+from `fca114d60593a5e58eac292c7ed47d32cf279dc3`, tree
+`0c8603bc3b0ec6d4225680cc9391d9e4cb839f95`. The tag pins the firmware
+commit. This release record follows it on main.
+
+| Role | Slot | Bytes | SHA-256 |
+| --- | --- | ---: | --- |
+| Normal | ota_1 / 0x290000 | 1,257,696 | `3c938e28a43ad2276113d4933afc4edcfa58b785e1b6f94d4fa4f6bf26ea27f9` |
+| Recovery | ota_0 / 0x10000 | 1,251,568 | `a3d849aa5ac55eb44577eca756a69faa18a3bd6dabfc4032d95db48fb5f96e97` |
+
+Normal runtime identity `fca114d60593-clean-production-3a241b4913a10940424326562d53a88200a9031938e895c4a094626ee9ba52d4`
+
+Recovery runtime identity `fca114d60593-clean-recovery-070bef8a13b79b56639bca9269523ac9a2d29be09eebfd083a1ea74eb6cad670`
+
+Pair identity `a7043b5ac8b63896372c50e528488c792ddbd70c2fa4d27c10ea081369b32255`
+
+release.json SHA-256 `6bc4aef27421f2dd8a29c0e0d00b8db5a50caf20ee03090de7c112fe52e0101e`
+
+Two independent ESP-IDF v5.5.5 clean builds per role reproduced all 12 package files and both ELFs byte for byte. The 15 assets include the qualification record. The release and provenance bind the exact tree, toolchain, role, ELF and image. Reader 3, maintenance format 2, rollback bootloader, partition table and factory OTA metadata match dev2.
+
+All 53 regressions passed across runs including a separate private PTY run. Both startup and connectivity stack checks, six candidate package tests and sanitized ADMIN integration including the 165-process dual-image matrix passed. These are offline results. Hardware qualification and installation authorization remain separate.
+
+The 15 downloaded assets matched the clean local files and GitHub digests.
+The [release checksums](https://github.com/WonkWorks/keyvalet/releases/download/keyvalet-v0.8.0-dev3/SHA256SUMS)
+cover the canonical package. The ELF digests are in source-provenance.json
+and the two-build comparison is in qualification.json. Use the existing
+[source and notices](../THIRD_PARTY_NOTICES.md) and reproduce from a clean
+tagged checkout with ESP-IDF v5.5.5 and esptool 4.12.0.
+
+```sh
+python tools/qualify_factory.py --release-id keyvalet-v0.8.0-dev3 --output /tmp/keyvalet-v080-dev3-qualification
+```
+
+The compatibility descriptors remain `0.6.0-m6-normal` and
+`0.6.0-m6-recovery`. Use the full runtime identity and image pins.
+TowneCore's offline catalog verifier and pair policy accepted the dev2
+source and dev3 target. See [UNLOCK-V4](PROTOCOL.md#foundation-normal-unlock-v4)
+and [Green OTA](V07_DUAL_IMAGE_OTA.md#green-v080-dev2-to-v080-dev3).
 
 ## v0.8.0-dev2 connectivity-stack correction — December 24, 2026
 

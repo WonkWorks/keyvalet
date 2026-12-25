@@ -1,6 +1,11 @@
 # Project Status
 
-## UNLOCK-V4 operational policy — December 25, 2026
+## v0.8.0-dev3 UNLOCK-V4 operational policy — December 25, 2026
+
+See the [immutable release record](V07_DEVELOPMENT_RELEASE.md#v080-dev3-unlock-v4)
+and [Green upgrade gates](V07_DUAL_IMAGE_OTA.md#green-v080-dev2-to-v080-dev3).
+TowneCore approval, deployment of `e5c2799`, physical OTA and acceptance
+require separate operator action.
 
 The current source requires signed `expected_open_s` (1–120, initial
 TowneCore request 60) on Foundation Normal. Recovery rejects unlock. The
