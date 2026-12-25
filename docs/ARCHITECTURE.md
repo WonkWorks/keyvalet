@@ -74,14 +74,24 @@ observation (see STATUS); instrumentation is not long-term resource qualificatio
 The local `esp_https_server` component is IDF v5.5.5 with one allocation-failure
 cleanup correction; see its README. No SDK installation is modified.
 
-The unlock order is target reservation, signed authorization and durable replay,
-durable journal acceptance, then nonblocking pulse. The per-lock operation guard
-is held until an observed OPEN/CLOSED cycle or a 15-second no-open timeout while
-the paired sensor remains closed when `sensor_required` is true. When false,
-the guard ends at pulse start and never creates a door lifecycle; independent
-monitoring continues. Zero suppresses an authorized-opening reminder without
-changing a required sensor prerequisite or urgent policy. Dependency changes
-clear old controller bookkeeping, never hardware pulse/recovery state.
+Foundation Normal [UNLOCK-V4](PROTOCOL.md#foundation-normal-unlock-v4) reserves
+the target, verifies the signed request, persists replay and journal acceptance,
+then starts a nonblocking pulse. The controller keeps one monotonic deadline per
+required pair. The first timely OPEN consumes its reference and leaves the guard
+held through CLOSE. Without OPEN the guard expires strictly after the same
+deadline. Sensor-independent guards end at pulse start. Zero suppresses only
+the authorized-opening reminder. The shared hardware timer owns the finite
+pulse and recovery independently of the door state.
+
+The transition mutex serializes dispatch, input processing, timer expiry and
+administrative changes. Under the state mutex the producer captures debounced
+uptime and revision and increments the pending count before enqueue. The count
+includes dequeued work until processing ends. Timer expiry waits for pending
+inputs. A late edge expires its own guard before classification. The controller
+releases the state mutex before synchronous journal writes, retaining transition
+ownership. Configuration replaces baselines and clears guards. Lifecycle and
+maintenance quiescence cancel unused allowances. READY changes alone leave
+already started physical operations intact.
 
 Journal flash work acquires the output mutex only after ACTIVE pulse completion;
 it releases that mutex while waiting so the task timer can lower both outputs.

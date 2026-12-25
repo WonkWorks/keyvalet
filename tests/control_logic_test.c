@@ -5,51 +5,64 @@
 
 int main(void)
 {
-    assert(keyvalet_open_is_expected(6000, 1000));
-    assert(!keyvalet_open_is_expected(6001, 1000));
-    assert(!keyvalet_open_is_expected(1000, 0));
+    for (unsigned seconds = 1; seconds <= 120; ++seconds) {
+        keyvalet_operation_guard_t window = {0};
+        assert(keyvalet_operation_guard_reserve(&window, true, true, false, seconds));
+        assert(keyvalet_operation_guard_start(&window, 1000, 42));
+        const int64_t end = 1000 + seconds * 1000;
+        assert(!keyvalet_open_is_expected(&window, 999));
+        assert(keyvalet_open_is_expected(&window, 1000));
+        assert(keyvalet_open_is_expected(&window, end));
+        assert(!keyvalet_open_is_expected(&window, end + 1));
+        assert(!keyvalet_operation_guard_tick(&window, end));
+        assert(keyvalet_operation_guard_tick(&window, end + 1));
+        assert(!window.operation_ref && !window.deadline_ms && !window.reserved);
+        assert(!keyvalet_operation_guard_tick(&window, end + 2));
+    }
 
     keyvalet_operation_guard_t guard = {0};
-    assert(!keyvalet_operation_guard_reserve(&guard, true, false, false));
-    assert(!keyvalet_operation_guard_reserve(&guard, true, true, true));
-    assert(keyvalet_operation_guard_reserve(&guard, true, true, false));
-    assert(!keyvalet_operation_guard_reserve(&guard, true, true, false));
-    assert(keyvalet_operation_guard_start(&guard, 1000));
-    assert(!keyvalet_operation_guard_tick(&guard, 15999));
+    assert(!keyvalet_operation_guard_reserve(&guard, true, false, false, 60));
+    assert(!keyvalet_operation_guard_reserve(&guard, true, true, true, 60));
+    assert(keyvalet_operation_guard_reserve(&guard, true, true, false, 60));
+    assert(!keyvalet_operation_guard_reserve(&guard, true, true, false, 60));
+    assert(keyvalet_operation_guard_start(&guard, 1000, 1));
+    assert(!keyvalet_operation_guard_tick(&guard, 61000));
     keyvalet_operation_guard_observe(&guard, true);
+    assert(!guard.deadline_ms && !guard.operation_ref);
+    assert(!keyvalet_open_is_expected(&guard, 61000));
     assert(!keyvalet_operation_guard_tick(&guard, 999999));
     assert(keyvalet_operation_guard_active(&guard));
     keyvalet_operation_guard_observe(&guard, false);
     assert(!keyvalet_operation_guard_active(&guard));
 
-    assert(keyvalet_operation_guard_reserve(&guard, true, true, false));
-    assert(keyvalet_operation_guard_start(&guard, 2000));
-    assert(keyvalet_operation_guard_tick(&guard, 17000));
+    assert(keyvalet_operation_guard_reserve(&guard, true, true, false, 60));
+    assert(keyvalet_operation_guard_start(&guard, 2000, 1));
+    assert(keyvalet_operation_guard_tick(&guard, 62001));
     assert(!keyvalet_operation_guard_active(&guard));
 
-    assert(keyvalet_operation_guard_reserve(&guard, true, true, false));
+    assert(keyvalet_operation_guard_reserve(&guard, true, true, false, 60));
     keyvalet_operation_guard_cancel(&guard);
     assert(!keyvalet_operation_guard_active(&guard));
 
-    assert(keyvalet_operation_guard_reserve(&guard, true, true, false));
+    assert(keyvalet_operation_guard_reserve(&guard, true, true, false, 60));
     keyvalet_operation_guard_observe(&guard, true);
     keyvalet_operation_guard_observe(&guard, false);
-    assert(!keyvalet_operation_guard_start(&guard, 3000));
+    assert(!keyvalet_operation_guard_start(&guard, 3000, 1));
     keyvalet_operation_guard_cancel(&guard);
 
     keyvalet_operation_guard_t locks[2] = {0};
-    assert(keyvalet_operation_guard_reserve(&locks[0], true, true, false));
-    assert(keyvalet_operation_guard_reserve(&locks[1], true, true, false));
-    assert(keyvalet_operation_guard_start(&locks[0], 100));
-    assert(keyvalet_operation_guard_start(&locks[1], 200));
+    assert(keyvalet_operation_guard_reserve(&locks[0], true, true, false, 60));
+    assert(keyvalet_operation_guard_reserve(&locks[1], true, true, false, 60));
+    assert(keyvalet_operation_guard_start(&locks[0], 100, 1));
+    assert(keyvalet_operation_guard_start(&locks[1], 200, 1));
     keyvalet_operation_guard_observe(&locks[0], true);
     assert(keyvalet_operation_guard_active(&locks[0]));
     assert(keyvalet_operation_guard_active(&locks[1]));
 
     keyvalet_operation_guard_t independent = {0};
-    assert(keyvalet_operation_guard_reserve(&independent, false, false, true));
+    assert(keyvalet_operation_guard_reserve(&independent, false, false, true, 60));
     keyvalet_operation_guard_observe(&independent, true);
-    assert(keyvalet_operation_guard_start(&independent, 1000));
+    assert(keyvalet_operation_guard_start(&independent, 1000, 1));
     assert(!keyvalet_operation_guard_active(&independent));
     assert(!independent.deadline_ms && !independent.door_open);
     keyvalet_operation_guard_observe(&locks[0], false);

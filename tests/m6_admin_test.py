@@ -15,16 +15,22 @@ SOURCES=['bootstrap','admin_protocol','release_record','admin_service','admin_st
     'diagnostic_snapshot','device_diagnostics','protocol_json','tls_material']
 with tempfile.TemporaryDirectory(prefix='keyvalet-m6-admin-') as directory:
     # Compile the actual operational WSS parser/handler with the existing
-    # transport boundary stub, not a second implementation of UNLOCK-V3.
+    # transport boundary stub, not a second implementation of UNLOCK-V4.
     web=(ROOT/'main/web_server.c').read_text()
     def section(start,end):
         at=web.index(start);return web[at:web.index(end,at)]
     wire='''#ifndef CONFIG_KEYVALET_RECOVERY_ONLY
-typedef struct {int fd;bool accepted;char code[64];} httpd_req_t;
+typedef struct {int fd;bool accepted;char code[64];uint32_t reference;} httpd_req_t;
 static int httpd_req_to_sockfd(httpd_req_t *r){return r->fd;}
-static esp_err_t ws_unlock_result(httpd_req_t *r,const char *op,const char *lock,bool accepted,const char *code){
-    (void)op;(void)lock;r->accepted=accepted;snprintf(r->code,sizeof(r->code),"%s",code);return ESP_OK;}
+static esp_err_t ws_send_json(httpd_req_t *r,cJSON *root){
+    r->accepted=cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(root,"accepted"));
+    cJSON *ref=cJSON_GetObjectItemCaseSensitive(root,"operation_ref");
+    if(r->accepted!=cJSON_IsNumber(ref))return ESP_FAIL;
+    r->reference=ref?(uint32_t)ref->valuedouble:0;
+    snprintf(r->code,sizeof(r->code),"%s",cJSON_GetObjectItemCaseSensitive(root,"code")->valuestring);
+    return ESP_OK;}
 '''
+    wire+=section('static esp_err_t ws_unlock_result(', '\n#endif')
     wire+=section('static const char *json_string(', 'static bool json_u64(')
     wire+=section('static bool parse_authorization(', 'static esp_err_t handle_enroll_begin(')
     wire+=section('static esp_err_t handle_targeted_unlock(', '\n#endif\nstatic bool add_journal_record_json(')

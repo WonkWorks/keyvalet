@@ -407,6 +407,12 @@ int main(void){dual_step=getenv("KEYVALET_DUAL_STEP");int fd=-1;if(dual_step){fd
     mbedtls_pk_context pk;mbedtls_pk_init(&pk);CHECK(!mbedtls_pk_setup(&pk,mbedtls_pk_info_from_type(MBEDTLS_PK_ECKEY)));CHECK(!mbedtls_ecp_group_copy(&mbedtls_pk_ec(pk)->MBEDTLS_PRIVATE(grp),&keys[2].MBEDTLS_PRIVATE(grp)));CHECK(!mbedtls_ecp_copy(&mbedtls_pk_ec(pk)->MBEDTLS_PRIVATE(Q),&keys[2].MBEDTLS_PRIVATE(Q)));CHECK(!mbedtls_mpi_copy(&mbedtls_pk_ec(pk)->MBEDTLS_PRIVATE(d),&keys[2].MBEDTLS_PRIVATE(d)));int n=mbedtls_pk_write_key_der(&pk,tls_der,sizeof(tls_der));CHECK(n>0);tls_length=n;memmove(tls_der,tls_der+sizeof(tls_der)-n,(size_t)n);mbedtls_pk_free(&pk);
     if(dual_step){dual_run();return 0;}
     for(operational_case=0;operational_case<11;operational_case++){fresh();child(operational_cases);}
+#ifndef CONFIG_KEYVALET_RECOVERY_ONLY
+    for(operational_case=11;operational_case<=13;operational_case++){
+        fresh();child(operational_cases);
+        if(operational_case==12)child(operational_reboot);
+    }
+#endif
     fresh();child(acceptance);fresh();child(security_matrix);fresh();child(physical_recovery);fresh();child(binding_witness);
     fresh();child(post_deauthorization_lost_receipt);fresh();child(post_deauthorization_missing_receipt);
     fresh();child(post_deauthorization_enrolled);fresh();child(post_deauthorization_uncertain);

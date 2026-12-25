@@ -122,8 +122,8 @@ def main() -> None:
 
     controller = (ROOT / "main" / "device_controller.c").read_text()
     control_header = (ROOT / "main" / "control_logic.h").read_text()
-    assert "KEYVALET_EXPECTED_OPEN_WINDOW_MS 5000LL" in control_header
-    assert "KEYVALET_OPERATION_NO_OPEN_TIMEOUT_MS 15000LL" in control_header
+    assert "KEYVALET_LEGACY_EXPECTED_OPEN_MS 5000LL" in control_header
+    assert "KEYVALET_LEGACY_GUARD_S 15U" in control_header
     assert "s_status.sensor_open[sensor]" in controller
     inputs = (ROOT / "main" / "input_monitor.c").read_text()
     assert "keyvalet_sensor_debounce_init" in inputs

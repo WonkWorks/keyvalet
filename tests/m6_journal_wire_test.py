@@ -28,6 +28,16 @@ int main(void){
     assert(!strcmp(cJSON_GetObjectItemCaseSensitive(wire,"sequence")->valuestring,"18446744073709551615"));
     assert(!strcmp(cJSON_GetObjectItemCaseSensitive(wire,"journal_epoch")->valuestring,"01000000000000000000000000000000"));
     assert(!strcmp(cJSON_GetObjectItemCaseSensitive(wire,"device_uid")->valuestring,"keyvalet-001122abcdef"));cJSON_Delete(wire);
+    r.flags=KEYVALET_EVENT_FLAG_OPEN_EXPECTED;
+    r.metadata[8]=0x78;r.metadata[9]=0x56;r.metadata[10]=0x34;r.metadata[11]=0x12;
+    assert(build_event_json(text,sizeof(text),&r)>0);wire=cJSON_Parse(text);
+    assert(cJSON_GetObjectItemCaseSensitive(wire,"flags")->valueint==8);
+    assert(!strcmp(cJSON_GetObjectItemCaseSensitive(wire,"metadata_hex")->valuestring,"0c0000000000000078563412"));
+    cJSON_Delete(wire);
+    r.type=KEYVALET_EVENT_UNLOCK_NO_OPEN;r.flags=0;
+    assert(build_event_json(text,sizeof(text),&r)>0);wire=cJSON_Parse(text);
+    assert(!strcmp(cJSON_GetObjectItemCaseSensitive(wire,"event")->valuestring,"UNLOCK_NO_OPEN"));
+    cJSON_Delete(wire);
     healthy=false;assert(build_event_json(text,sizeof(text),&r)<0);healthy=true;bound=false;assert(build_event_json(text,sizeof(text),&r)<0);bound=true;
     cJSON *array=cJSON_CreateArray();assert(add_journal_record_json(array,&r));wire=cJSON_GetArrayItem(array,0);
     assert(!strcmp(cJSON_GetObjectItemCaseSensitive(wire,"sequence")->valuestring,"18446744073709551615"));

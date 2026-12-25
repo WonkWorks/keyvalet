@@ -283,7 +283,7 @@ static int handle(int fd,const char *json,size_t length,const char *boot,const c
     if(s_work.outcome==KV_ADMIN_APPLIED&&!KV_ADMIN_MAINTENANCE(c->action)){
         int64_t wall=0;bool valid=keyvalet_time_get_utc(&wall);
         if(keyvalet_journal_append_observed(KEYVALET_EVENT_ADMIN_OPERATION,0,c->action,
-            (uint64_t)now/1000,wall,valid,keyvalet_admin_le(s_work.operation_id,8))!=ESP_OK)
+            (uint64_t)now/1000,wall,valid,keyvalet_admin_le(s_work.operation_id,8),0)!=ESP_OK)
             keyvalet_journal_capture_lost(false);
     }
     keyvalet_journal_post(KV_ADMIN_MAINTENANCE(c->action)?KEYVALET_EVENT_MAINTENANCE_OUTCOME:KEYVALET_EVENT_ADMIN_OUTCOME,

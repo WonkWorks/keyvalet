@@ -43,7 +43,7 @@ esp_err_t keyvalet_journal_append(keyvalet_event_type_t type, uint16_t flags,
                                   uint32_t detail);
 /* Preserve capture time and configuration revision instead of dequeue time. */
 esp_err_t keyvalet_journal_append_observed(keyvalet_event_type_t,uint16_t,uint32_t,
-    uint64_t uptime_ms,int64_t utc,bool utc_valid,uint64_t revision);
+    uint64_t uptime_ms,int64_t utc,bool utc_valid,uint64_t context,uint32_t value);
 /* Best-effort, zero-wait telemetry. Task context only (including esp_timer
  * callbacks); never writes flash or waits for the journal/output gate. */
 bool keyvalet_journal_post_record(const keyvalet_journal_record_t *);

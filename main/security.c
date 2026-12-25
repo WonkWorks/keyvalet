@@ -839,7 +839,7 @@ esp_err_t keyvalet_security_authorize_and_consume(
     return result;
 }
 
-esp_err_t keyvalet_security_unlock_v3_consume(const keyvalet_authorization_t *a,
+esp_err_t keyvalet_security_unlock_v4_consume(const keyvalet_authorization_t *a,
     const keyvalet_unlock_authorization_payload_t *p){
 #if !defined(CONFIG_KEYVALET_FOUNDATION) || defined(CONFIG_KEYVALET_RECOVERY_ONLY)
     (void)a;(void)p;return ESP_ERR_NOT_ALLOWED;
@@ -848,7 +848,7 @@ esp_err_t keyvalet_security_unlock_v3_consume(const keyvalet_authorization_t *a,
        !p->operation_id||!p->nonce_hex||strcmp(a->operation_id,p->operation_id)||
        strcmp(a->nonce_hex,p->nonce_hex)||a->issued_at!=p->issued_at||a->expires_at!=p->expires_at)
         return ESP_ERR_NOT_ALLOWED;
-    char canonical[768];int n=keyvalet_unlock_v3_canonical(canonical,sizeof(canonical),p);
+    char canonical[768];int n=keyvalet_unlock_v4_canonical(canonical,sizeof(canonical),p);
     uint8_t record[512],digest[32],expected[32],nonce[32],op_hash[32],nonce_hash[32];int64_t now;
     if(n<0||(size_t)n>=sizeof(canonical)||!decode_hex_exact(p->lifecycle_sha256,expected,32)||
        !decode_hex_exact(a->nonce_hex,nonce,32)||!keyvalet_time_get_utc(&now)||

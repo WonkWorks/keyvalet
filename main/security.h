@@ -36,7 +36,7 @@ bool keyvalet_security_is_available(void);
 bool keyvalet_security_lifecycle_get(keyvalet_lifecycle_t *state);
 /* M6 Normal only; current lifecycle key, exact record binding and durable replay.
  * The READY/controller orchestrator is the sole operational transport caller. */
-esp_err_t keyvalet_security_unlock_v3_consume(const keyvalet_authorization_t *,
+esp_err_t keyvalet_security_unlock_v4_consume(const keyvalet_authorization_t *,
     const keyvalet_unlock_authorization_payload_t *);
 /* Narrow read-only evidence boundary: exact durable, healthy tombstone only.
  * Does not repair storage, reload uncertain state or authorize administration. */

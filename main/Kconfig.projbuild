@@ -4,7 +4,7 @@ menu "KeyValet configuration"
         bool "M6 lifecycle, operational authorization and maintenance"
         default n
         help
-            Normal supports lifecycle/READY-bound UNLOCK-V3. Recovery remains
+            Normal supports lifecycle/READY-bound UNLOCK-V4. Recovery remains
             non-actuating. Commissioning and enablement are explicit operations.
 
     config KEYVALET_RECOVERY_ONLY

@@ -51,7 +51,8 @@ esp_err_t keyvalet_device_status_get(keyvalet_device_status_t *status);
 esp_err_t keyvalet_device_controller_apply_settings(void);
 esp_err_t keyvalet_device_unlock_reserve(keyvalet_lock_id_t lock,
                                          bool timeout_present,
-                                         uint32_t door_open_timeout_s);
+                                         uint32_t door_open_timeout_s,
+                                         uint32_t expected_open_s);
 void keyvalet_device_unlock_cancel(keyvalet_lock_id_t lock);
 esp_err_t keyvalet_device_unlock_commit(keyvalet_lock_id_t lock);
 esp_err_t keyvalet_device_unlock_commit_reference(keyvalet_lock_id_t lock,uint32_t reference);

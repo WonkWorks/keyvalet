@@ -13,10 +13,10 @@ static keyvalet_lifecycle_t policy;
  * the ADMIN integration fixture exercises the actual adapters end-to-end. */
 esp_err_t keyvalet_device_operation_begin(void){return ESP_ERR_NOT_ALLOWED;}
 void keyvalet_device_operation_end(void){}
-esp_err_t keyvalet_device_unlock_reserve(keyvalet_lock_id_t l,bool t,uint32_t s){(void)l;(void)t;(void)s;return ESP_ERR_NOT_ALLOWED;}
+esp_err_t keyvalet_device_unlock_reserve(keyvalet_lock_id_t l,bool t,uint32_t s,uint32_t expected){(void)expected;(void)l;(void)t;(void)s;return ESP_ERR_NOT_ALLOWED;}
 void keyvalet_device_unlock_cancel(keyvalet_lock_id_t l){(void)l;}
 esp_err_t keyvalet_device_unlock_commit_reference(keyvalet_lock_id_t l,uint32_t r){(void)l;(void)r;return ESP_ERR_NOT_ALLOWED;}
-esp_err_t keyvalet_security_unlock_v3_consume(const keyvalet_authorization_t *a,const keyvalet_unlock_authorization_payload_t *p){(void)a;(void)p;return ESP_ERR_NOT_ALLOWED;}
+esp_err_t keyvalet_security_unlock_v4_consume(const keyvalet_authorization_t *a,const keyvalet_unlock_authorization_payload_t *p){(void)a;(void)p;return ESP_ERR_NOT_ALLOWED;}
 esp_err_t keyvalet_journal_append(keyvalet_event_type_t t,uint16_t f,uint32_t d){(void)t;(void)f;(void)d;return ESP_ERR_NOT_ALLOWED;}
 static bool trust=true,settings=true,present=true,clock_valid=true,tls_ready=true;
 static bool channels_approved=true;

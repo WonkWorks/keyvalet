@@ -232,7 +232,7 @@ esp_err_t keyvalet_journal_append(keyvalet_event_type_t type, uint16_t flags,
                                   uint32_t detail)
 {
     int64_t utc=0;bool valid=keyvalet_time_get_utc(&utc);
-    return keyvalet_journal_append_observed(type,flags,detail,uptime_ms(),utc,valid,0);
+    return keyvalet_journal_append_observed(type,flags,detail,uptime_ms(),utc,valid,0,0);
 }
 /* The sole asynchronous consumer uses the same commit/CRC/readback path as
  * mandatory evidence, preserving arbitrary public metadata without re-encoding. */
@@ -285,7 +285,7 @@ static void telemetry_task(void *unused)
     }
 }
 esp_err_t keyvalet_journal_append_observed(keyvalet_event_type_t type,uint16_t flags,uint32_t detail,
-    uint64_t observed_ms,int64_t utc,bool valid,uint64_t revision)
+    uint64_t observed_ms,int64_t utc,bool valid,uint64_t context,uint32_t value)
 {
     if (s_partition == NULL || s_lock == NULL) return ESP_ERR_INVALID_STATE;
     xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -304,7 +304,8 @@ esp_err_t keyvalet_journal_append_observed(keyvalet_event_type_t type,uint16_t f
         .flags = flags & ~KEYVALET_EVENT_FLAG_WALL_TIME_VALID,
         .detail = detail,
     };
-    for(unsigned i=0;i<8;i++)record.metadata[i]=(uint8_t)(revision>>(i*8));
+    for(unsigned i=0;i<8;i++)record.metadata[i]=(uint8_t)(context>>(i*8));
+    for(unsigned i=0;i<4;i++)record.metadata[8+i]=(uint8_t)(value>>(i*8));
     if (valid) {
         record.wall_time_s = utc;
         record.flags |= KEYVALET_EVENT_FLAG_WALL_TIME_VALID;

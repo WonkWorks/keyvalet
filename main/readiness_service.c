@@ -43,12 +43,14 @@ static bool unlock_context(int fd,const keyvalet_unlock_authorization_payload_t 
 #endif
 
 esp_err_t keyvalet_readiness_service_unlock(int fd,const keyvalet_authorization_t *a,
-    const keyvalet_unlock_authorization_payload_t *p){
+    const keyvalet_unlock_authorization_payload_t *p,uint32_t *operation_ref){
+    if(!operation_ref)return ESP_ERR_INVALID_ARG;
+    *operation_ref=0;
 #ifdef CONFIG_KEYVALET_RECOVERY_ONLY
     (void)fd;(void)a;(void)p;return ESP_ERR_NOT_ALLOWED;
 #else
     char valid;
-    if(!s_lock||!a||!p||keyvalet_unlock_v3_canonical(&valid,1,p)<0||
+    if(!s_lock||!a||!p||keyvalet_unlock_v4_canonical(&valid,1,p)<0||
        keyvalet_device_operation_begin()!=ESP_OK)return ESP_ERR_NOT_ALLOWED;
     /* Same transition owner as ADMIN configuration/lifecycle changes. READY is
      * locked through final recheck/start, never while waiting for a pulse cutoff. */
@@ -56,15 +58,18 @@ esp_err_t keyvalet_readiness_service_unlock(int fd,const keyvalet_authorization_
     bool reserved=false;
     if(!unlock_context(fd,p))goto done;
     uint32_t reference=keyvalet_journal_operation(p->operation_id);
+    if(!reference)goto done;
     keyvalet_journal_post(KEYVALET_EVENT_UNLOCK_RECEIVED,0,p->lock+1,reference,0);
-    e=keyvalet_device_unlock_reserve(p->lock,p->timeout_present,p->door_open_timeout_s);
+    e=keyvalet_device_unlock_reserve(p->lock,p->timeout_present,p->door_open_timeout_s,
+                                     p->expected_open_s);
     if(e!=ESP_OK)goto done;
-    reserved=true;e=keyvalet_security_unlock_v3_consume(a,p);
+    reserved=true;e=keyvalet_security_unlock_v4_consume(a,p);
     keyvalet_journal_post(KEYVALET_EVENT_UNLOCK_AUTHORIZATION,0,p->lock+1,reference,e==ESP_OK?0:2);
     if(e==ESP_OK)e=keyvalet_journal_append(KEYVALET_EVENT_LOCK_UNLOCK_AUTHORIZED,0,p->lock+1);
     int64_t now;
     if(e==ESP_OK&&(!unlock_context(fd,p)||!keyvalet_time_get_utc(&now)||now>=p->expires_at))e=ESP_ERR_NOT_ALLOWED;
     if(e==ESP_OK)e=keyvalet_device_unlock_commit_reference(p->lock,reference);
+    if(e==ESP_OK)*operation_ref=reference;
     if(e!=ESP_OK)keyvalet_journal_post(KEYVALET_EVENT_UNLOCK_REJECTED,0,p->lock+1,reference,3);
 done:
     if(reserved&&e!=ESP_OK)keyvalet_device_unlock_cancel(p->lock);
@@ -178,7 +183,7 @@ int keyvalet_readiness_service_identity(int fd,const char *type,char *out,size_t
 {
     if(!s_lock)return -1;
     xSemaphoreTake(s_lock,portMAX_DELAY);keyvalet_ready_client_t *c=keyvalet_readiness_client(&s_state,fd);
-    int n=snprintf(out,capacity,"{\"type\":\"%s\",\"protocol_version\":1,\"device_uid\":\"%s\",\"firmware\":\"%s\",\"boot_id\":\"%s\",\"session_id\":\"%s\",\"connection_state\":\"CONNECTED_UNVERIFIED\",\"capabilities\":{\"readiness_v1\":true,\"diagnostics_v1\":true,\"maintenance_diagnostics\":true,\"admin_v1\":true,\"unlock_v3\":" KEYVALET_ACTUATION_CAPABLE_JSON ",\"actuation_capable\":" KEYVALET_ACTUATION_CAPABLE_JSON "}}",
+    int n=snprintf(out,capacity,"{\"type\":\"%s\",\"protocol_version\":1,\"device_uid\":\"%s\",\"firmware\":\"%s\",\"boot_id\":\"%s\",\"session_id\":\"%s\",\"connection_state\":\"CONNECTED_UNVERIFIED\",\"capabilities\":{\"readiness_v1\":true,\"diagnostics_v1\":true,\"maintenance_diagnostics\":true,\"admin_v1\":true,\"unlock_v4\":" KEYVALET_ACTUATION_CAPABLE_JSON ",\"actuation_capable\":" KEYVALET_ACTUATION_CAPABLE_JSON "}}",
         type,keyvalet_tls_device_uid(),esp_app_get_description()->version,s_state.boot_id,c?c->session_id:"");
     xSemaphoreGive(s_lock);return n;
 }

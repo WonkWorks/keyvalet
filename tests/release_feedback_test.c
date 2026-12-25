@@ -23,7 +23,7 @@ int main(void)
     state(0,false,false);advance(6000);update_timers(now_ms());
     assert(!s_status.sensor_alarm_active[0]&&!ack_present);
     state(0,true,false);update_timers(now_ms());assert(s_status.sensor_alarm_active[0]);
-    assert(keyvalet_device_unlock_reserve(0,true,5)!=ESP_OK);
+    assert(keyvalet_device_unlock_reserve(0,true,5,60)!=ESP_OK);
     assert(keyvalet_device_unlock_commit(0)!=ESP_OK&&!gpio[10]&&!gpio[3]);
     puts("release feedback: actual startup-open/LED/piezo, no ACK NVS/pairing/restart, no actuation passed");
     return 0;

@@ -1,5 +1,9 @@
 # Communication Protocol
 
+For current Foundation firmware use the [UNLOCK-V4 contract](#foundation-normal-unlock-v4)
+and [device events](V07_DEVICE_EVENTS.md). Earlier M5/M6 and dev1/dev2
+descriptions below document their respective releases.
+
 The M6 [ADMIN-V1 lifecycle pass](M6_ADMIN_LIFECYCLE.md) implements the strict
 operation-specific administrative challenge/proof domain, verified mutations,
 independent disabled-device maintenance and narrow current-authority USB recovery.
@@ -488,7 +492,121 @@ Diagnostic builds accept exact allowlisted `KVTEST` commands for finite Lock 1
 or Lock 2 pulses, chirp, LED, status, safe reboot, and bounded read-only journal
 inspection. Production omits the parser. Neither build exposes arbitrary GPIO,
 flash erase, unsigned journal acknowledgment, or OTA commands.
+## Foundation Normal UNLOCK-V4
+
+The protocol-1 WSS welcome advertises `capabilities.unlock_v4: true` on Normal
+and false on Recovery. Require true and an approved firmware identity before
+signing. The capability describes support. The device still requires an
+enabled lifecycle, an approved target and a fresh operational READY lease.
+Normal accepts only unlock protocol 4. Recovery rejects unlock. The published
+dev1/dev2 clients and images require a coordinated upgrade. Never retry with
+another version. READY-V1, ADMIN, event transport and journal storage retain
+their own versions.
+
+Send exactly these JSON members over the authenticated READY socket.
+
+```json
+{
+  "type": "unlock",
+  "protocol_version": 4,
+  "device_id": "keyvalet-001122334455",
+  "action": "UNLOCK",
+  "lock_id": "lock_2",
+  "expected_open_s": 60,
+  "operation_id": "55555555555555555555555555555555",
+  "nonce": "6666666666666666666666666666666666666666666666666666666666666666",
+  "issued_at": 100,
+  "expires_at": 160,
+  "lifecycle_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+  "ready_context_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+  "signature": "<128 lowercase hex characters>"
+}
+```
+
+The sole optional member is `door_open_timeout_s`. Use integer JSON numbers.
+The signed `expected_open_s` is mandatory on every lock, 1–120 inclusive.
+TowneCore should initially request 60 for either scanning workflow. Omission,
+zero, fractions, out-of-range values, extra and duplicate fields fail closed.
+The reminder accepts omitted (persistent default), 0 (suppress) or 5–3600.
+The two durations are independent.
+
+Sign these exact UTF-8 lines with LF after every line including the last.
+Use canonical decimal integers and lowercase hexadecimal. The following
+vector uses the sample values above with the reminder omitted.
+
+```text
+KEYVALET-UNLOCK-V4
+keyvalet-001122334455
+1111111111111111111111111111111111111111111111111111111111111111
+2222222222222222222222222222222222222222222222222222222222222222
+UNLOCK
+lock_2
+60
+DEFAULT
+55555555555555555555555555555555
+6666666666666666666666666666666666666666666666666666666666666666
+100
+160
+```
+
+Replace DEFAULT with the explicit reminder seconds, including 0, when supplied.
+Use SHA-256 and raw P-256 `r || s` with the current active authority. Copy both
+hashes from the latest accepted READY result on this socket. The lifecycle hash
+covers the canonical 512-byte lifecycle record. The context hash covers the
+canonical READY-V1 proof through its final LF, excluding its signature.
+Renewal replaces this context even with the same authorization ID. A different
+connection cannot use it. The existing [dispatch and replay requirements](#v080-dev1-operational-revision)
+apply, including strict UTC expiry at commit, 120 s maximum command lifetime,
+15 s future skew and one durable acceptance per increasing UTC second shared
+with ADMIN. Use a fresh operation ID and nonce. Never automatically retry an
+uncertain result.
+
+Successful response (example reference 42)
+
+```json
+{"type":"command_result","operation_id":"55555555555555555555555555555555","lock_id":"lock_2","accepted":true,"code":"PULSE_STARTED","operation_ref":42}
+```
+
+The nonzero unsigned 32-bit `operation_ref` is unique within this boot. A
+rejection omits it. If the device cannot allocate the reference and queue its
+ID fragments, dispatch stops before reservation. A lost reply leaves the
+outcome uncertain. A successful reply establishes pulse start only.
+
+For a required reed, the shared deadline is successful pulse-start uptime
+plus `expected_open_s * 1000` ms. The first non-initial, debounced OPEN
+observed from start through that deadline inclusive consumes the allowance.
+Processing delay does not extend it. The same-lock guard then lasts until
+first CLOSE. A reminder starts at observed OPEN and cannot end the guard.
+Without OPEN, the guard expires strictly after the deadline, recording
+`UNLOCK_NO_OPEN`. A later OPEN is unexpected. The independent pulse remains
+350 ms with 2000 ms output recovery. A sensor-independent lock releases its
+guard at pulse start and grants no opening allowance.
+
+Disconnect, READY expiry or renewal after pulse start leaves the physical
+allowance intact. Reboot, applied configuration and lifecycle/maintenance
+quiescence invalidate unused authority. A new configuration requires fresh
+baselines. An open baseline cannot qualify. The controller owns these rules
+across all sessions. TowneCore owns workflow decisions.
+
+### TowneCore opening correlation
+
+Capture the authenticated UID, journal epoch, boot and current sequence
+boundary, target lock, configuration revision, operation ID and result reference.
+Buffer live records even before the reply. Reconcile with ordered journal
+reads, deduplicating by UID, epoch and sequence. Match only a subsequent
+`SENSOR_OPEN` in the same boot with the paired sensor number, same revision,
+`(flags & 0x18) == 0x08`, delayed bit clear and matching nonzero reference
+in metadata bytes 8–11, little-endian. Use the first such edge only. Match
+its subsequent CLOSE on the same sensor and revision. An unexpected edge,
+baseline, reminder, pulse completion or no-open record cannot qualify.
+Missing reply, gaps, capture loss, changed epoch/boot or ambiguous provenance
+require reconciliation. Never infer an opening from timing alone. See the
+[event contract](V07_DEVICE_EVENTS.md#operation-provenance-not-a-workflow).
+
 ## v0.8.0-dev1 operational revision
+
+Historical V3 wire format for dev1/dev2. The common authorization, replay
+and output prerequisites below continue to apply to V4.
 
 This section supersedes the historical M6 unconditional Normal inhibit and
 historical targeted-unlock section above for Foundation Normal. Recovery always

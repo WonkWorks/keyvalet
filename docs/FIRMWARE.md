@@ -19,11 +19,13 @@ timer/start failure, force-inactive, and safe reboot drive both outputs LOW.
 All sensors are sampled continuously with 25 ms debounce. Monitoring settings
 gate alarm/reminder policy without hiding state. Lock 1/Sensor 1 and Lock
 2/Sensor 2 enter the same parameterized state function and use array-indexed
-last-actuation times, operation guards, temporary timeout values, reminder
+operation guards, temporary timeout values, reminder
 deadlines, silence deadlines, alarm state, and journal generation.
 
-For a sensor-required lock, an opening within five seconds after actuation is
-expected. An expected opening starts its positive signed timeout or persistent default;
+Foundation Normal uses [UNLOCK-V4](PROTOCOL.md#foundation-normal-unlock-v4).
+For a sensor-required lock, the first debounced opening through the inclusive
+signed 1–120 second deadline is expected. It starts the independent positive
+signed reminder timeout or persistent default;
 expiry produces the ordinary reminder. Other openings are unexpected and, when
 monitoring is enabled, start the urgent alarm immediately. Closing clears that
 sensor's timers and alarm without suppressing another channel. Sensors 3–4 are
@@ -44,7 +46,8 @@ target's paired sensor known CLOSED, its guard, shared arbiter and authorization
 unused other lock/input does not prevent it. Disabling alarm monitoring is not
 a bypass for the target sensor's fail-closed unlock guard.
 
-Signed CONFIG-V3 may independently set either lock's `sensor_required` false.
+Signed CONFIG-V4 (CONFIG-V3 in historical builds) may independently set either
+lock's `sensor_required` false.
 Then OPEN or unknown paired state does not block actuation, the controller guard
 ends at successful pulse start, and no paired reminder lifecycle is created.
 Shared pulse/recovery and replay/journal-before-actuation remain mandatory. An
@@ -66,11 +69,13 @@ For either lock the order is:
 4. Durably append target-identified authorization to the journal.
 5. Start the selected finite pulse.
 
-Sensor-required no-open operations release after 15 seconds while the sensor
-remains closed. An OPEN/CLOSED cycle releases its own guard; sensor-independent
-operations release their guard at pulse start, not after a door timeout.
-Failures are fail-closed. A dependency change clears stale door bookkeeping and
-invalidates a pending controller reservation, without altering an active pulse.
+The controller releases the no-open guard after the same deadline and records
+`UNLOCK_NO_OPEN`. A reed cannot confirm that the latch re-engaged. First CLOSE
+ends the guarded cycle. Sensor-independent operations release at pulse start.
+Applied configuration clears stale authority and requires fresh baselines.
+Administrative quiescence revokes pending openings without truncating a pulse.
+The historical non-Foundation diagnostic path retains its five-second
+classification and 15-second guard.
 
 ## Persistent state
 

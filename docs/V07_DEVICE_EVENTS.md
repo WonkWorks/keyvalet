@@ -1,8 +1,8 @@
 # v0.7 device event contract
 
-The v0.8.0-dev1 Normal image permits only lifecycle/READY-bound
-UNLOCK-V3 through the existing controller; Recovery stays non-actuating.
-Event IDs/storage format and factual-vs-custody semantics remain unchanged.
+Current Foundation Normal uses [UNLOCK-V4](PROTOCOL.md#foundation-normal-unlock-v4).
+Recovery stays non-actuating. V4 adds OPEN classification and event 71 to
+the existing record layout. Dev1/dev2 used UNLOCK-V3.
 The historical inhibit statements below apply to the v0.7 releases, not this
 [operational release](V07_DEVELOPMENT_RELEASE.md#v080-dev1-operational-release--december-19-2026).
 
@@ -76,9 +76,9 @@ Names below are exact `KEYVALET_EVENT_` enum suffixes and wire strings.
 | 51 | ACTUATOR_STARTED | GPIO activation and finite cutoff timer both returned success; detail=lock, C=reference or zero, V=requested pulse milliseconds. No latch/door claim. |
 | 52 | ACTUATOR_COMPLETED | Timer callback successfully forced outputs inactive; detail=lock, C=reference. Electrical software cutoff evidence only, not measured coil current. |
 | 53 | ACTUATOR_FAILED | detail=lock, C=reference; V=1 start failed, 3 recovery timer failed. |
-| 54 | SENSOR_OPEN | Independent non-initial debounced edge, detail=sensor 1..4, C=observed configuration revision in M6. |
+| 54 | SENSOR_OPEN | Non-initial debounced edge, detail=sensor 1..4, C=observed configuration revision. V4 sets bit3 expected (V=operation reference) or bit4 unexpected (V=0). |
 | 55 | SENSOR_CLOSED | Corresponding independent close edge. |
-| 56 | SENSOR_UNEXPECTED_OPEN | Paired sensor opened outside five-second expected window; detail=sensor 1/2, C=config revision. Monitoring may be disabled, so not alone proof of active alarm. |
+| 56 | SENSOR_UNEXPECTED_OPEN | Separate unexpected paired opening, detail=sensor 1/2, C=config revision. Monitoring may be disabled, so this alone cannot establish an active alarm. |
 | 57 | SENSOR_ALARM | Historical/current reminder or sensor-only onset; bit1=resumed after suppression. detail=sensor, C=config revision. Retained for compatibility; 62 disambiguates onset reason. |
 | 58 | SENSOR_ALARM_SILENCED | Existing actual suppression grant marker; detail=sensor, C=config revision. Companion 64 supplies exact policy grant. |
 | 59 | QUEUE_CAPTURE_LOSS | C=cumulative queue loss count, including telemetry enqueue failure. Flush summary can repeat after interruption; do not sum duplicate totals. |
@@ -92,6 +92,7 @@ Names below are exact `KEYVALET_EVENT_` enum suffixes and wire strings.
 | 67 | ALARM_ACK_STORAGE_FAULT | detail=0 initialization/global fault or sensor 1..4 triggering fault; V=1. Fail-closed RAM allowances remain exhausted. One event on healthy-to-failed transition, not every press. |
 | 68 | ACTUATOR_UNCERTAIN | detail=lock or 0 device-wide; C=reference; V=1 controller bookkeeping failed after pulse initiation, 2 output-inactive write failed. Never automatically retries actuation. |
 | 70 | UNLOCK_AUTHORIZATION | Attributable request; detail=lock, C=reference; V=0 accepted, 2 rejected. Existing security API does not reliably distinguish replay from other rejection; no invented replay diagnosis. |
+| 71 | UNLOCK_NO_OPEN | Required reed allowance expired without a qualifying observation. detail=lock 1/2, C=operation reference, V=0. No assertion about the latch, mechanical security or custody. |
 
 Legacy and enriched alarm records describe the same boundary, not multiple
 alarms. Resumption uses event 57 + bit1; no repeated beep/LED/poll events.
@@ -111,8 +112,27 @@ reference)`. Fragments may interleave with other events. Accept provenance
 only with every fragment, consistent length, and an available boot boundary;
 missing/retired fragments or zero references mean **unattributed**, not a guessed
 join. The asynchronous worker starts only after successful DEVICE_BOOT append.
-Door events intentionally carry no imposed operation/episode identity.
-TowneCore owns correlation, including unrelated/unauthorized door activity.
+V4 returns the reference with PULSE_STARTED and carries it directly in the
+expected OPEN. For example, revision 12 and reference 42 encode as
+`0c000000000000002a000000` in `metadata_hex`. The expected flag is 8,
+unexpected 16, plus 1 when UTC is valid. Earlier unclassified records
+remain historical evidence. Missing or conflicting classification cannot
+qualify an opening. References may repeat after reboot. Use the reply
+and authenticated boot context for live correlation, or complete fragments
+and a proven boot boundary for historical attribution. Fragments can arrive
+after the edge. Never join by adjacency or solely by lock or time.
+
+Reeds 3/4 and sensor-independent paired inputs cannot qualify. They retain
+their existing monitoring and alarm behavior. A delayed old-revision OPEN
+sets bits 2 and 4, carries the old revision and zero reference, and cannot
+change the current baseline or alarm state. Initial observations use event 61.
+
+The controller appends expiry synchronously through the existing flash gate
+after pending inputs drain, or immediately before a late OPEN and its separate
+unexpected record. Uptime records the deciding timer sample or late observation.
+Expiry occurs at most once per allowance. Revocation, reboot and configuration
+invalidation discard authority without fabricating expiry. Loss or a missing
+record leaves the outcome uncertain. TowneCore owns correlation and custody.
 
 ### Maintenance domains
 
@@ -136,7 +156,9 @@ four sensors with enablement, known state, OPEN/CLOSED/UNKNOWN, monitoring,
 alarm active/reason, current silence deadline, used/remaining allowances;
 two locks with enablement, dependency, guard-active, output-active when known,
 and authorized-open reminder, expected-opening and no-open guard deadlines,
-plus guard-started state. Zero deadline means none, not expiration.
+plus guard-started state. In V4 the expected and guard deadline fields share
+one timestamp. Both clear on first OPEN while the guard remains active until
+CLOSE. Zero deadline means none, not expiration.
 Alarm reasons use event62's values. Deadlines are boot-local uptime, not UTC.
 
 Controller fields are copied under its mutex; serialization occurs afterward.

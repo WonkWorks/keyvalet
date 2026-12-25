@@ -139,17 +139,17 @@ static void apply(void)
 { assert(keyvalet_device_controller_apply_settings() == ESP_OK); }
 static void start(unsigned lock, bool present, unsigned timeout)
 {
-    assert(keyvalet_device_unlock_reserve(lock, present, timeout) == ESP_OK);
+    assert(keyvalet_device_unlock_reserve(lock, present, timeout, 15) == ESP_OK);
     assert(keyvalet_device_unlock_commit(lock) == ESP_OK);
     assert(gpio[profile.lock_gpio[lock]] && !gpio[profile.lock_gpio[1U-lock]]);
 }
 static void required_zero(unsigned lock)
 {
-    assert(keyvalet_device_unlock_reserve(lock, true, 0) != ESP_OK); /* unknown */
+    assert(keyvalet_device_unlock_reserve(lock, true, 0, 15) != ESP_OK); /* unknown */
     state(lock, true, true);
-    assert(keyvalet_device_unlock_reserve(lock, true, 0) != ESP_OK); /* open */
+    assert(keyvalet_device_unlock_reserve(lock, true, 0, 15) != ESP_OK); /* open */
     configuration.sensor_monitoring_enabled[lock] = false; apply();
-    assert(keyvalet_device_unlock_reserve(lock, true, 0) != ESP_OK);
+    assert(keyvalet_device_unlock_reserve(lock, true, 0, 15) != ESP_OK);
     configuration.sensor_monitoring_enabled[lock] = true; apply();
     state(lock, false, false);
     start(lock, true, 0);
@@ -199,16 +199,16 @@ static void independent(unsigned lock)
     apply();
     assert(!s_status.lock_sensor_required[lock]);
     /* Unknown and OPEN both work; an input edge during authorization is not a veto. */
-    assert(keyvalet_device_unlock_reserve(lock, true, 0) == ESP_OK);
+    assert(keyvalet_device_unlock_reserve(lock, true, 0, 15) == ESP_OK);
     state(lock, true, false);
     assert(keyvalet_device_unlock_commit(lock) == ESP_OK);
     assert(!s_status.lock_operation_active[lock] && !s_operation_guard[lock].reserved);
-    assert(!s_last_solenoid[lock] && !s_reminder_deadline[lock]);
-    assert(keyvalet_device_unlock_reserve(lock, true, 0) != ESP_OK); /* ACTIVE */
-    assert(keyvalet_device_unlock_reserve(1U-lock, true, 0) != ESP_OK);
+    assert(!s_operation_guard[lock].activation_ms && !s_reminder_deadline[lock]);
+    assert(keyvalet_device_unlock_reserve(lock, true, 0, 15) != ESP_OK); /* ACTIVE */
+    assert(keyvalet_device_unlock_reserve(1U-lock, true, 0, 15) != ESP_OK);
     advance(349); assert(gpio[profile.lock_gpio[lock]]);
     advance(1); assert(!gpio[10] && !gpio[3]);
-    assert(keyvalet_device_unlock_reserve(lock, true, 0) != ESP_OK); /* RECOVERY */
+    assert(keyvalet_device_unlock_reserve(lock, true, 0, 15) != ESP_OK); /* RECOVERY */
     advance(2000);
     start(lock, true, 5); /* positive timer is irrelevant, not a door lifecycle */
     advance(100000); update_timers(now_ms());
@@ -222,7 +222,7 @@ static void independent(unsigned lock)
 static void dependency_changes(unsigned lock)
 {
     state(lock, false, true);
-    assert(keyvalet_device_unlock_reserve(lock, true, 5) == ESP_OK);
+    assert(keyvalet_device_unlock_reserve(lock, true, 5, 15) == ESP_OK);
     configuration.lock_sensor_required[lock] = false; apply();
     assert(keyvalet_device_unlock_commit(lock) != ESP_OK);
     keyvalet_device_unlock_cancel(lock);
@@ -241,11 +241,11 @@ static void monitoring_and_invalid(unsigned lock)
     configuration.sensor_monitoring_enabled[lock] = false; apply();
     state(lock, true, true); advance(100000); update_timers(now_ms());
     assert(!ordinary_count && !urgent_count);
-    assert(keyvalet_device_unlock_reserve(lock, true, 0) != ESP_OK);
+    assert(keyvalet_device_unlock_reserve(lock, true, 0, 15) != ESP_OK);
     state(lock, false, false);
     for (unsigned timeout = 1; timeout <= 4; ++timeout)
-        assert(keyvalet_device_unlock_reserve(lock, true, timeout) != ESP_OK);
-    assert(keyvalet_device_unlock_reserve(lock, true, 3601) != ESP_OK);
+        assert(keyvalet_device_unlock_reserve(lock, true, timeout, 15) != ESP_OK);
+    assert(keyvalet_device_unlock_reserve(lock, true, 3601, 15) != ESP_OK);
     start(lock, true, 5); advance(100); state(lock, true, false);
     advance(100000); update_timers(now_ms()); assert(!ordinary_count && !urgent_count);
     /* Optional sensor-only inputs retain their independent monitoring policy. */
@@ -258,8 +258,8 @@ static void monitoring_and_invalid(unsigned lock)
 }
 static void unhealthy(unsigned lock) {
     state(lock,false,true); settings_health=false;
-    assert(keyvalet_device_unlock_reserve(lock,false,0)!=ESP_OK);
-    settings_health=true; assert(keyvalet_device_unlock_reserve(lock,false,0)==ESP_OK);
+    assert(keyvalet_device_unlock_reserve(lock,false,0, 15)!=ESP_OK);
+    settings_health=true; assert(keyvalet_device_unlock_reserve(lock,false,0, 15)==ESP_OK);
     settings_health=false; assert(keyvalet_device_unlock_commit(lock)!=ESP_OK);
     assert(!gpio[10]&&!gpio[3]); keyvalet_device_unlock_cancel(lock);
 }

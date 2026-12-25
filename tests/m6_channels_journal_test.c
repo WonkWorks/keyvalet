@@ -35,8 +35,9 @@ static bool verify(const char *text,size_t n,const char sig[129],void *context){
 static void reboot(void){s_partition=NULL;s_lock=NULL;s_history_healthy=false;s_ring=(keyvalet_journal_ring_t){0};atomic_store(&s_queue_loss,0);atomic_store(&s_append_loss,0);s_queue_flushed=s_append_flushed=0;fault=write_failure=0;CHECK(keyvalet_journal_init()==ESP_OK);}
 int main(void){
     memset(flash,255,sizeof(flash));CHECK(keyvalet_journal_init()==ESP_OK);keyvalet_journal_stats_t stats;CHECK(keyvalet_journal_get_stats(&stats)==ESP_OK&&!keyvalet_history_bound(&stats.history));
-    CHECK(keyvalet_journal_append_observed(KEYVALET_EVENT_SENSOR_OPEN,0,1,123,1800000000,true,12)==ESP_OK);
+    CHECK(keyvalet_journal_append_observed(KEYVALET_EVENT_SENSOR_OPEN,KEYVALET_EVENT_FLAG_OPEN_EXPECTED,1,123,1800000000,true,12,0x12345678)==ESP_OK);
     keyvalet_journal_record_t r[8];size_t count;CHECK(keyvalet_journal_read_recent(r,8,&count)==ESP_OK&&count==1&&r[0].uptime_ms==123&&r[0].metadata[0]==12);
+    CHECK((r[0].flags&KEYVALET_EVENT_FLAG_OPEN_EXPECTED)&&r[0].metadata[8]==0x78&&r[0].metadata[11]==0x12);
     keyvalet_journal_capture_lost(true);keyvalet_journal_capture_lost(false);keyvalet_journal_capture_lost(true);
     CHECK(keyvalet_journal_get_stats(&stats)==ESP_OK&&stats.history.queue_loss==2&&stats.history.append_loss==1&&stats.history.degraded&&!stats.loss_durable);
     CHECK(keyvalet_journal_flush_loss()==ESP_OK);CHECK(keyvalet_journal_read_recent(r,8,&count)==ESP_OK&&count==3&&r[1].type==KEYVALET_EVENT_QUEUE_CAPTURE_LOSS&&r[2].type==KEYVALET_EVENT_APPEND_CAPTURE_LOSS);
@@ -55,7 +56,7 @@ int main(void){
     identity.state=KEYVALET_LC_ENROLLED;identity.authority_epoch=1;
     bool already;CHECK(keyvalet_journal_sync_init()==ESP_OK);CHECK(keyvalet_journal_sync_advance(produced,&already)==ESP_ERR_NOT_ALLOWED);
     op.cursor=produced+1;CHECK(keyvalet_journal_ack_v2(&op,verify,&stats)!=ESP_OK);op.cursor=produced;op.journal_epoch[0]='f';CHECK(keyvalet_journal_ack_v2(&op,verify,&stats)!=ESP_OK);
-    write_failure=1;CHECK(keyvalet_journal_append_observed(KEYVALET_EVENT_SENSOR_CLOSED,0,1,456,0,false,12)!=ESP_OK);keyvalet_journal_capture_lost(false);CHECK(keyvalet_journal_flush_loss()!=ESP_OK);CHECK(keyvalet_journal_get_stats(&stats)==ESP_OK&&stats.history.append_loss==2&&stats.history.degraded);
+    write_failure=1;CHECK(keyvalet_journal_append_observed(KEYVALET_EVENT_SENSOR_CLOSED,0,1,456,0,false,12,0)!=ESP_OK);keyvalet_journal_capture_lost(false);CHECK(keyvalet_journal_flush_loss()!=ESP_OK);CHECK(keyvalet_journal_get_stats(&stats)==ESP_OK&&stats.history.append_loss==2&&stats.history.degraded);
     reboot();CHECK(keyvalet_journal_flush_loss()==ESP_OK);CHECK(keyvalet_journal_get_stats(&stats)==ESP_OK&&stats.history.append_summarized==2);
     /* Ring full: retain bounded records, expose retired gap without reset. */
     for(unsigned i=0;i<160;i++)CHECK(keyvalet_journal_append(KEYVALET_EVENT_HEARTBEAT,0,0)==ESP_OK);

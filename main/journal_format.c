@@ -133,6 +133,7 @@ const char *keyvalet_event_type_name(keyvalet_event_type_t type)
     EVENT_NAME(ALARM_ACK_RESTORED); EVENT_NAME(ALARM_ACK_STORAGE_FAULT);
     EVENT_NAME(ACTUATOR_UNCERTAIN);
     EVENT_NAME(UNLOCK_AUTHORIZATION);
+    EVENT_NAME(UNLOCK_NO_OPEN);
 #undef EVENT_NAME
     default: break;
     }

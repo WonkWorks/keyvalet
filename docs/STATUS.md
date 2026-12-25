@@ -1,5 +1,55 @@
 # Project Status
 
+## UNLOCK-V4 operational policy — December 25, 2026
+
+The current source requires signed `expected_open_s` (1–120, initial
+TowneCore request 60) on Foundation Normal. Recovery rejects unlock. The
+[wire contract](PROTOCOL.md#foundation-normal-unlock-v4) and
+[journal contract](V07_DEVICE_EVENTS.md) define the new result reference,
+classified OPEN and explicit no-open expiry. Published dev1/dev2 use V3.
+Coordinate client and firmware approval before deployment. This checkpoint
+has offline qualification only.
+
+### Offline checks
+
+Use ESP-IDF 5.5.5 and the existing host dependencies. Run
+`python -B tests/run_m6_checks.py` with `KEYVALET_FACTORY_PACKAGE` pointing
+to a verified fixture package, plus `python -B tests/event_contract_test.py`.
+The USB Wi-Fi tool test uses a synthetic PTY. Build both production roles
+with `-DCMAKE_C_FLAGS=-fstack-usage` and run `tests/startup_stack_test.py` and
+`tests/connectivity_stack_test.py` with `--build` for each directory.
+
+The control logic checks every allowed duration, inclusive endpoints and
+expiry at +1 ms. Channel tests cover both pairs, GPIO cutoff, delayed and
+in-flight observations, reminder independence, reopening, configuration
+boundaries and maintenance. ADMIN tests exercise the real WSS handler,
+signatures, version rejection, READY binding, replay, concurrent connections,
+disconnect, disablement, persistent reboot and Recovery refusal. Journal
+tests check record layout, live serialization and retained history.
+
+Both builds passed the selected stack budgets. The regression runner passed
+52 of 53 checks under sandbox restrictions. The synthetic USB monitor test
+passed separately with PTY access. All 41 event IDs, 11 event/feedback
+fixtures and six integration suites passed. The ADMIN integration also
+passed with AddressSanitizer and UndefinedBehaviorSanitizer.
+
+### Physical acceptance pending
+
+1. On an approved test installation verify both wired pairs independently
+   (GPIO10/6 and GPIO3/7), HIGH=open, 25 ms debounce. Measure the 350 ms
+   pulse, inactive other output and 2000 ms recovery at 1, 60 and 120 s.
+   Confirm exclusion during pulse/recovery and same-lock refusal through
+   the guarded cycle. Confirm Recovery cannot energize either output.
+2. Exercise desktop and mobile workflows with 60 s. Verify the qualifying
+   OPEN reference, reminder from the observed edge, first CLOSE and urgent
+   reopen. Check zero and default reminders, both independent reed alarms
+   and simultaneous channel priority. Verify journal replay across disconnect
+   and READY renewal, including an edge before reply delivery.
+3. Let an allowance lapse without OPEN. Verify exactly one expiry and a
+   subsequent unexpected opening. Inspect latch engagement physically.
+   Test fresh baselines after reboot, disablement and configuration changes.
+   Check that no old allowance survives and that monitoring remains active.
+
 ## v0.8.0-dev2 correction checkpoint — December 24, 2026
 
 Dev1's 2 KiB connectivity task can exhaust its stack in synchronous READY

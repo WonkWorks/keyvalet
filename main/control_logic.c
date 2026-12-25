@@ -2,28 +2,28 @@
 
 #include <stddef.h>
 
-bool keyvalet_open_is_expected(int64_t open_time_ms, int64_t activation_time_ms)
+bool keyvalet_open_is_expected(const keyvalet_operation_guard_t *guard, int64_t open_time_ms)
 {
-    return activation_time_ms > 0 && open_time_ms >= activation_time_ms &&
-           open_time_ms - activation_time_ms <= KEYVALET_EXPECTED_OPEN_WINDOW_MS;
+    return guard && guard->started && !guard->door_open &&
+           open_time_ms >= guard->activation_ms && open_time_ms <= guard->deadline_ms;
 }
 
 bool keyvalet_operation_guard_reserve(keyvalet_operation_guard_t *guard,
                                       bool sensor_required,
-                                      bool door_known, bool door_open)
+                                      bool door_known, bool door_open,
+                                      uint32_t expected_open_s)
 {
-    if (guard == NULL || guard->reserved ||
+    if (guard == NULL || guard->reserved || !expected_open_s ||
         (sensor_required && (!door_known || door_open))) return false;
-    guard->reserved = true;
-    guard->started = false;
-    guard->door_open = false;
-    guard->sensor_required = sensor_required;
-    guard->deadline_ms = 0;
+    *guard = (keyvalet_operation_guard_t){
+        .reserved = true, .sensor_required = sensor_required,
+        .expected_open_s = expected_open_s,
+    };
     return true;
 }
 
 bool keyvalet_operation_guard_start(keyvalet_operation_guard_t *guard,
-                                    int64_t activation_time_ms)
+                                    int64_t activation_time_ms, uint32_t operation_ref)
 {
     if (guard == NULL || !guard->reserved || guard->started ||
         (guard->sensor_required && guard->door_open))
@@ -34,13 +34,16 @@ bool keyvalet_operation_guard_start(keyvalet_operation_guard_t *guard,
         return true;
     }
     guard->started = true;
-    guard->deadline_ms = activation_time_ms + KEYVALET_OPERATION_NO_OPEN_TIMEOUT_MS;
+    guard->activation_ms = activation_time_ms;
+    guard->deadline_ms = activation_time_ms + guard->expected_open_s * 1000LL;
+    guard->operation_ref = operation_ref;
     return true;
 }
 
 void keyvalet_operation_guard_cancel(keyvalet_operation_guard_t *guard)
 {
-    if (guard != NULL && guard->reserved && !guard->started) guard->reserved = false;
+    if (guard != NULL && guard->reserved && !guard->started)
+        *guard = (keyvalet_operation_guard_t){0};
 }
 
 void keyvalet_operation_guard_observe(keyvalet_operation_guard_t *guard,
@@ -49,13 +52,12 @@ void keyvalet_operation_guard_observe(keyvalet_operation_guard_t *guard,
     if (guard == NULL || !guard->sensor_required) return;
     if (door_open) {
         guard->door_open = true;
+        guard->deadline_ms = 0;
+        guard->operation_ref = 0;
         return;
     }
     if (guard->reserved && guard->started) {
-        guard->reserved = false;
-        guard->started = false;
-        guard->door_open = false;
-        guard->deadline_ms = 0;
+        *guard = (keyvalet_operation_guard_t){0};
     } else if (!guard->reserved) {
         guard->door_open = false;
     }
@@ -65,10 +67,8 @@ bool keyvalet_operation_guard_tick(keyvalet_operation_guard_t *guard,
                                    int64_t now_ms)
 {
     if (guard != NULL && guard->reserved && guard->started && !guard->door_open &&
-        now_ms >= guard->deadline_ms) {
-        guard->reserved = false;
-        guard->started = false;
-        guard->deadline_ms = 0;
+        now_ms > guard->deadline_ms) {
+        *guard = (keyvalet_operation_guard_t){0};
         return true;
     }
     return false;

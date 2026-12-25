@@ -4,7 +4,8 @@
 #include <stddef.h>
 #include "security.h"
 esp_err_t keyvalet_readiness_service_unlock(int fd,
-    const keyvalet_authorization_t *,const keyvalet_unlock_authorization_payload_t *);
+    const keyvalet_authorization_t *,const keyvalet_unlock_authorization_payload_t *,
+    uint32_t *operation_ref);
 esp_err_t keyvalet_readiness_service_init(void);
 bool keyvalet_readiness_service_connect(int fd,const char *origin);
 void keyvalet_readiness_service_disconnect(int fd);
