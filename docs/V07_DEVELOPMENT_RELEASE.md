@@ -1,5 +1,56 @@
 # Development releases
 
+## v0.8.0-dev5 signed journal synchronization
+
+[Immutable prerelease](https://github.com/WonkWorks/keyvalet/releases/tag/keyvalet-v0.8.0-dev5) from
+`1335b5625cba913f5ed2c02008c4497929966403`, tree `1a04cd3317e7e0937233b69232e721495d7925c6`.
+
+| Role | Slot | Bytes | SHA-256 |
+| --- | --- | ---: | --- |
+| Normal | ota_1 / 0x290000 | 1261344 | `968d167c3fe176f1e5aa30b5acba7549037d80343a6e442becd0463f6ae184f6` |
+| Recovery | ota_0 / 0x10000 | 1255264 | `7fd5d7630f90e42ee0eabcbee37ec216a11bad7630e694cfb31e87f2bc671607` |
+
+Normal runtime identity `1335b5625cba-clean-production-1b62e62e489d30d9206c6f53bea23d5d3321d32e13d1d8c1aed4aab92beb49ea`
+
+Recovery runtime identity `1335b5625cba-clean-recovery-eeadf854ec1ceb8e58be67cfe8fa63b7807b53c7029dbd2d0b3d3e48a4c641e9`
+
+Pair identity `14ac62326e7db499cec64d205b07f0f13870d0a7caa018423ff6a87ccb757f47`
+
+release.json SHA-256 `4923d302ae3ed9a4bf88b044980eb95c5c11cccdb6db4c8cf77baa3bffa8c098`
+
+Two independent ESP-IDF v5.5.5 builds per role reproduced all 12 package files
+and both ELFs. The 15 assets include qualification and provenance. Reader 3,
+maintenance format 2, SDK configuration, rollback bootloader, partition table
+and factory OTA metadata match dev4. The TowneCore offline catalog verifier
+and dev4-to-dev5 pair policy passed. All 15 public downloads matched the
+local builds and GitHub digests. The immutable tag resolves to the source
+commit above.
+
+All 53 regressions passed including the private PTY test run separately.
+The event suite, six candidate package tests, both role stack checks and
+sanitized ADMIN integration with 165 dual-image process checks passed.
+OpenSSL independently verified the commissioned-key batch signatures.
+Failure tests exercised cursor commit, readback, receipt signing and reboot
+reconciliation. Physical qualification remains pending.
+
+Static DRAM is unchanged. Normal and Recovery BSS remain 91,672 and 95,544
+bytes. Application growth is 1,984 and 1,968 bytes respectively. Each batch
+adds 169 JSON bytes, one P-256 signature and a transient 7,280-byte TLS slot
+copy plus SDK working memory. The selected WSS signing frames total 4,976
+bytes before deeper calls. In a 100-read host fixture with eight records,
+median elapsed time was 8.2 ms and p95 was 9.6 ms, including serialization
+and parsing. A separate run during compilation measured 18.7 ms median and 43.3 ms p95.
+The fixture uses simulated storage and no network. Measure
+runtime margins and latency on the target before automatic sync.
+
+See the [batch contract](PROTOCOL.md#signed-journal-batches-and-ready-preserving-ack)
+and [dev4 upgrade prerequisites](V07_DUAL_IMAGE_OTA.md#green-v080-dev4-to-v080-dev5).
+Reproduce from a clean checkout using ESP-IDF v5.5.5 and esptool 4.12.0.
+
+```sh
+python tools/qualify_factory.py --release-id keyvalet-v0.8.0-dev5 --output /tmp/keyvalet-v080-dev5-qualification
+```
+
 ## v0.8.0-dev4 snapshot contention
 
 [Immutable prerelease](https://github.com/WonkWorks/keyvalet/releases/tag/keyvalet-v0.8.0-dev4)

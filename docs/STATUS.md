@@ -2,6 +2,7 @@
 
 ## v0.8.0-dev5 journal synchronization
 
+See the [verified release record](V07_DEVELOPMENT_RELEASE.md#v080-dev5-signed-journal-synchronization).
 The [wire contract](PROTOCOL.md#signed-journal-batches-and-ready-preserving-ack)
 adds commissioned TLS signatures to journal batches and preserves READY after
 successful healthy ACK. Both roles retain the dev4 receipt and diagnostic
