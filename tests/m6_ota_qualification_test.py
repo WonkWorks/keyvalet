@@ -49,6 +49,7 @@ class Model(q.Qualification):
         super().__init__(p, ['synthetic-signer'], io.StringIO(), clock=lambda: 1000000, pause=lambda _: None)
         self.key, self.tls, self.recovery, self.target_new = key, tls, False, False
         self.welcome = dict(boot_id='33'*16, session_id='44'*16)
+        self.releases = 0
         self.raw_record, self.offset, self.mutations, self.fault = bytes(512), 0, [], None
 
     def block(self):
@@ -78,7 +79,8 @@ class Model(q.Qualification):
             c = dict(type='admin_challenge', protocol_version=1, request_id=m['request_id'], device_uid=self.p['uid'],
                 installation_id_sha256=self.p['installation_sha256'], lifecycle_epoch=self.p['lifecycle_epoch'],
                 active_authority_epoch='1', active_authority_sha256=self.p['authority_sha256'], device_policy_revision='1',
-                **self.welcome, challenge='55'*32, operation=m['operation'], payload_sha256=q.sha(bytes.fromhex(m['payload_hex'])), challenge_expires_in_s=30)
+                boot_id=self.welcome['boot_id'], session_id=self.welcome['session_id'], challenge='55'*32,
+                operation=m['operation'], payload_sha256=q.sha(bytes.fromhex(m['payload_hex'])), challenge_expires_in_s=30)
             if self.fault in c: c[self.fault] = 'invalid'
             return c
         if m['type'] == 'admin_proof':
@@ -108,6 +110,12 @@ class Model(q.Qualification):
             r.update(type='admin_result', code='VERIFIED' if m['operation'] == 'VERIFY_STATE' else 'APPLIED',
                 snapshot_id='66'*16, snapshot_bytes=len(self.receipt_raw), snapshot_expires_in_s=30)
             return r
+        if m['type'] == 'admin_receipt_release':
+            assert m['operation_id'] == self.operation and m['snapshot_id'] == '66'*16
+            self.releases += 1
+            return dict(type='admin_result', protocol_version=1, request_id=m['request_id'],
+                        accepted=True, code='RELEASED', operation_id=self.operation,
+                        snapshot_id=m['snapshot_id'])
         if m['type'] == 'admin_read':
             return dict(type='admin_chunk', operation_id=m['operation_id'], snapshot_id=m['snapshot_id'], offset=m['offset'],
                 hex=self.receipt_raw[m['offset']:m['offset'] + m['length']].hex())
@@ -132,6 +140,13 @@ class Tests(unittest.TestCase):
         self.m = Model(self.p, self.key, self.tls)
         self.signer = patch.object(q.subprocess, 'run', side_effect=lambda *a, **kw: SimpleNamespace(stdout=sign(self.key, kw['input']).encode()))
         self.signer.start(); self.addCleanup(self.signer.stop)
+
+    def test_explicit_receipt_release_is_capability_gated(self):
+        self.m.inspect()
+        self.assertEqual(self.m.releases, 0)
+        self.m.welcome['capabilities'] = {'snapshot_release_v1': True}
+        self.m.inspect()
+        self.assertEqual(self.m.releases, 1)
 
     def test_recovery_first_sequence_and_fresh_final_normal_identity(self):
         s = self.m.inspect(); self.m.transition('enter-recovery', s)

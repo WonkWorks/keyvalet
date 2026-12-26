@@ -129,6 +129,11 @@ TowneCore's future green icon must use that individual browser's result/expiry.
 
 ## DIAGNOSTICS-V1 operational snapshot
 
+Dev4 adds [explicit owner-bound release](PROTOCOL.md#snapshot-release-and-receipt-admission).
+Release each verified snapshot before acquiring another, including at renewal.
+The two diagnostic slots stay shared with maintenance diagnostics. ADMIN
+receipts use separate capacity.
+
 Only a current READY connection may send:
 
 ```json

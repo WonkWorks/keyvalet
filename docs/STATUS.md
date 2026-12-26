@@ -1,5 +1,21 @@
 # Project Status
 
+## v0.8.0-dev4 snapshot contention correction — December 26, 2026
+
+The C3B maintenance failure exposed a shared allocation boundary. Dev4
+reserves one independent ADMIN receipt before execution and adds explicit
+[snapshot release](PROTOCOL.md#snapshot-release-and-receipt-admission).
+The four WSS connections and two full diagnostic slots remain. Both images
+retain reader 3 and maintenance format 2. Normal retains UNLOCK-V4.
+
+Offline checks exercise simultaneous READY proof renewal, occupied slots,
+signed VERIFY, mutation refusal before durable writes, repeated reads,
+wrong-owner release, exact expiry, descriptor reuse, USB and OTA. Physical
+acceptance requires concurrent desktop and mobile READY renewals while
+Inspect and Sync complete with verified receipts. Record exact failure codes
+and observe memory headroom. Check interruption cleanup and repeat with
+the existing controlled OTA procedure before broader rollout.
+
 ## v0.8.0-dev3 UNLOCK-V4 operational policy — December 25, 2026
 
 See the [immutable release record](V07_DEVELOPMENT_RELEASE.md#v080-dev3-unlock-v4)

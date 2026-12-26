@@ -207,7 +207,14 @@ class Qualification:
             raw += chunk
         signed_bytes(self.p, r, raw, nonce, operation)
         self.record('signed-receipt', envelope=r, snapshot_hex=raw.hex())
-        return strict_json(raw)
+        state = strict_json(raw)
+        if self.welcome.get('capabilities', {}).get('snapshot_release_v1') is True:
+            release = self.request('admin_receipt_release', operation_id=operation,
+                                   snapshot_id=r['snapshot_id'])
+            require(release['type'] == 'admin_result' and release['accepted'] is True
+                    and release['code'] == 'RELEASED' and release['operation_id'] == operation
+                    and release['snapshot_id'] == r['snapshot_id'])
+        return state
 
     def admin(self, operation, payload, nonce):
         self.pause(1.1)

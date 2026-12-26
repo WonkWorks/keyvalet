@@ -16,6 +16,13 @@ piezo priority. Lock/Sensor 1 and Lock/Sensor 2 use the same parameterized path.
 
 ## Security and persistence
 
+The readiness mutex protects two full diagnostic slots and the capture
+workspace. READY and maintenance use distinct ownership domains. The ADMIN
+mutex protects a separate 1536-byte receipt and its session, operation, ID,
+length and monotonic deadline. It spans reservation through result publication.
+Receipt reads and release never acquire a diagnostic slot. Disconnect clears
+the owning session. [Wire contract](PROTOCOL.md#snapshot-release-and-receipt-admission)
+
 `security` owns physical pairing, protected-USB staged first-use public keys,
 ENROLL-V1 proof/trust persistence, signature/time validation,
 and the in-memory replay window. `replay_store` owns the dedicated NVS ring and

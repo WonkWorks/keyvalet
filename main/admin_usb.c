@@ -73,7 +73,7 @@ static bool operation_allowed(const cJSON *r){
         memcpy(prefix,payload,64);prefix[64]=0;
         if(!keyvalet_admin_unhex(prefix,nonce,32)||memcmp(nonce,s_backend_nonce,32))return false;
     }
-    if(!strcmp(type,"admin_read")||!strcmp(type,"admin_diagnostics_begin")||!strcmp(type,"admin_diagnostics_read"))return true;
+    if(!strcmp(type,"admin_read")||!strcmp(type,"admin_diagnostics_begin")||!strcmp(type,"admin_diagnostics_read")||!strcmp(type,"admin_receipt_release")||!strcmp(type,"admin_diagnostics_release"))return true;
     if(strcmp(type,"admin_begin")&&strcmp(type,"admin_proof"))return false;
     const char *op=keyvalet_protocol_string(r,"operation");if(!op)return false;
     if(!strcmp(op,"VERIFY_STATE"))return true;

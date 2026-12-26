@@ -6,6 +6,7 @@
 #include "maintenance.h"
 #include "bootstrap.h"
 #include "device_controller.h"
+#include "diagnostic_snapshot.h"
 #include "hardware_io.h"
 #include "hardware_profile.h"
 #include "journal.h"
@@ -30,12 +31,48 @@
 #include <string.h>
 typedef struct {
     bool used;int fd;char session[33];keyvalet_admin_challenge_t challenge;
-    int64_t next_begin,lease_deadline,lease_expires;uint8_t lease_generation[32];char lease_id[33],receipt_id[33],receipt_snapshot[33];
+    int64_t next_begin,lease_deadline,lease_expires;uint8_t lease_generation[32];char lease_id[33];
 } admin_client_t;
 static SemaphoreHandle_t s_lock;
 static admin_client_t s_clients[5]; /* four WSS connections plus protected USB */
 static bool s_blocked;
 static keyvalet_admin_log_t s_work;
+/* The ADMIN mutex covers admission, execution and publication. A reserved
+ * receipt has a session but no readable bytes until signing completes. */
+static struct {
+    char bytes[KEYVALET_ADMIN_STATE_MAX];
+    char session[33],operation[33],id[33];
+    int64_t deadline;
+    size_t length;
+} s_receipt;
+
+static void expire_receipt(int64_t now)
+{
+    if(s_receipt.length && now>=s_receipt.deadline)
+        memset(&s_receipt,0,sizeof(s_receipt));
+}
+
+static const char *reserve_receipt(const char *session,const char *operation)
+{
+    expire_receipt(esp_timer_get_time());
+    if(s_receipt.session[0])
+        return strcmp(session,s_receipt.session) ? "RECEIPT_BUSY" : "RECEIPT_OUTSTANDING";
+    uint8_t id[16];
+    esp_fill_random(id,sizeof(id));
+    if(!memcmp(id,(uint8_t[16]){0},sizeof(id)))return "RECEIPT_UNAVAILABLE";
+    keyvalet_admin_hex(id,sizeof(id),s_receipt.id);
+    strcpy(s_receipt.session,session);
+    strcpy(s_receipt.operation,operation);
+    return "OK";
+}
+
+static void clear_client(admin_client_t *client)
+{
+    keyvalet_maintenance_disconnect(client->session);
+    keyvalet_readiness_maintenance_cleanup(client->session);
+    if(!strcmp(client->session,s_receipt.session))memset(&s_receipt,0,sizeof(s_receipt));
+    memset(client,0,sizeof(*client));
+}
 static const char *outcome_name(unsigned outcome){switch(outcome){case 1:return "PENDING";case 2:return "APPLIED";case 3:return "REJECTED";case 4:return "UNCERTAIN";case 5:return "APPLIED_RECOVERED";case 6:return "NOT_APPLIED_RECOVERED";default:return "NONE";}}
 static bool state_hash(keyvalet_admin_action_t action,uint8_t hash[32]){
     if(KV_ADMIN_MAINTENANCE(action))return keyvalet_maintenance_state_hash(action,hash);
@@ -119,7 +156,9 @@ void keyvalet_admin_service_connected(void){
 }
 void keyvalet_admin_service_disconnect(int fd){
     if(!s_lock)return;
-    xSemaphoreTake(s_lock,portMAX_DELAY);for(unsigned i=0;i<5;i++)if(s_clients[i].used&&s_clients[i].fd==fd){keyvalet_maintenance_disconnect(s_clients[i].session);keyvalet_readiness_maintenance_release(s_clients[i].session);memset(&s_clients[i],0,sizeof(s_clients[i]));}xSemaphoreGive(s_lock);
+    xSemaphoreTake(s_lock,portMAX_DELAY);
+    for(unsigned i=0;i<5;i++)if(s_clients[i].used&&s_clients[i].fd==fd)clear_client(&s_clients[i]);
+    xSemaphoreGive(s_lock);
 }
 typedef struct {const keyvalet_admin_challenge_t *challenge;keyvalet_admin_operation_t *bridge;bool consumed;} effect_t;
 static bool bridge_verify(const char *canonical,size_t length,const char signature[129],void *opaque){
@@ -159,16 +198,16 @@ static esp_err_t apply(const keyvalet_admin_challenge_t *c,const cJSON *proof,co
         operation.ack=true;operation.cursor=keyvalet_admin_le(c->payload+64,8);keyvalet_admin_hex(c->payload+40,16,operation.journal_epoch);return keyvalet_journal_ack_v2(&operation,bridge_verify,&effect);}
     return ESP_ERR_NOT_ALLOWED;
 }
-static int result(char *out,size_t size,const char *request,const char *operation,bool accepted,const char *code,const keyvalet_admin_log_t *record,const char *session){
+static int result(char *out,size_t size,const char *request,const char *operation,bool accepted,const char *code,const keyvalet_admin_log_t *record){
     char evidence[768]="";
     if(record&&record->snapshot_length){
-        keyvalet_snapshot_info_t info={0};char owner[66],signature[129],nonce[65];snprintf(owner,sizeof(owner),"%s:%s",session,operation);
-        keyvalet_readiness_maintenance_release(session);
-        const char *created=keyvalet_readiness_maintenance_snapshot(owner,record->snapshot,record->snapshot_length,&info);
-        if(strcmp(created,"OK"))return snprintf(out,size,"{\"type\":\"admin_result\",\"protocol_version\":1,\"request_id\":\"%s\",\"operation_id\":\"%s\",\"accepted\":false,\"code\":\"RESULT_SNAPSHOT_UNAVAILABLE\",\"mutation_outcome\":\"%s\"}",request,operation,code);
-        for(unsigned i=0;i<5;i++)if(s_clients[i].used&&!strcmp(s_clients[i].session,session))strcpy(s_clients[i].receipt_snapshot,info.id);
+        char signature[129],nonce[65],hash[65];
+        memcpy(s_receipt.bytes,record->snapshot,record->snapshot_length);
+        s_receipt.length=record->snapshot_length;
+        s_receipt.deadline=esp_timer_get_time()+KEYVALET_SNAPSHOT_TTL_US;
+        keyvalet_admin_hex(record->snapshot_hash,32,hash);
         keyvalet_admin_hex(record->signature,64,signature);keyvalet_admin_hex(record->payload,32,nonce);
-        snprintf(evidence,sizeof(evidence),",\"snapshot_id\":\"%s\",\"snapshot_sha256\":\"%s\",\"snapshot_bytes\":%u,\"snapshot_expires_in_s\":30,\"backend_nonce\":\"%s\",\"receipt_signature\":\"%s\",\"durable_sequence\":\"%" PRIu64 "\"",info.id,info.sha256,(unsigned)info.length,nonce,signature,record->sequence);
+        snprintf(evidence,sizeof(evidence),",\"snapshot_id\":\"%s\",\"snapshot_sha256\":\"%s\",\"snapshot_bytes\":%u,\"snapshot_expires_in_s\":30,\"backend_nonce\":\"%s\",\"receipt_signature\":\"%s\",\"durable_sequence\":\"%" PRIu64 "\"",s_receipt.id,hash,(unsigned)s_receipt.length,nonce,signature,record->sequence);
     }
     return snprintf(out,size,"{\"type\":\"admin_result\",\"protocol_version\":1,\"request_id\":\"%s\",\"operation_id\":\"%s\",\"accepted\":%s,\"code\":\"%s\"%s}",request,operation,accepted?"true":"false",code,evidence);
 }
@@ -181,18 +220,29 @@ static int handle(int fd,const char *json,size_t length,const char *boot,const c
     for(unsigned i=start;i<end;i++)if(s_clients[i].used&&s_clients[i].fd==fd){client=&s_clients[i];break;}
     if(!client)for(unsigned i=start;i<end;i++)if(!s_clients[i].used){client=&s_clients[i];break;}
     if(!client){code="CLIENT_LIMIT";goto rejected;}
-    if(!client->used||strcmp(client->session,session)){memset(client,0,sizeof(*client));client->used=true;client->fd=fd;strcpy(client->session,session);}
+    if(client->used&&strcmp(client->session,session))clear_client(client);
+    if(!client->used){client->used=true;client->fd=fd;strcpy(client->session,session);}
     if(!type||!request[0])goto rejected;
     int64_t version;if(!keyvalet_protocol_number(r,"protocol_version",&version)||version!=1)goto rejected;
     int64_t now=esp_timer_get_time(),utc;keyvalet_lifecycle_t lc;
     /* Owned result reads remain possible after their deauthorization result. */
-    if(!strcmp(type,"admin_read")){
+    if(!strcmp(type,"admin_read")||!strcmp(type,"admin_receipt_release")){
+        bool release=!strcmp(type,"admin_receipt_release");
         const char *const fields[]={"type","protocol_version","request_id","operation_id","snapshot_id","offset","length"};
-        int64_t offset,count;const char *operation=keyvalet_protocol_string(r,"operation_id"),*snapshot=keyvalet_protocol_string(r,"snapshot_id");char owner[66],hex[1025];
-        if(!keyvalet_protocol_fields(r,fields,7)||!keyvalet_protocol_hex(operation,16)||!keyvalet_protocol_number(r,"offset",&offset)||!keyvalet_protocol_number(r,"length",&count))goto rejected;
-        if(!keyvalet_protocol_hex(snapshot,16)||strcmp(operation,client->receipt_id)||strcmp(snapshot,client->receipt_snapshot)){code="NOT_AUTHORIZED";goto rejected;}
-        snprintf(owner,sizeof(owner),"%s:%s",session,operation);code=keyvalet_readiness_maintenance_read(owner,snapshot,(size_t)offset,(size_t)count,hex);
-        if(strcmp(code,"OK"))goto rejected;
+        const char *operation=keyvalet_protocol_string(r,"operation_id"),*snapshot=keyvalet_protocol_string(r,"snapshot_id");
+        if(!keyvalet_protocol_fields(r,fields,release?5:7)||!keyvalet_protocol_hex(operation,16)||!keyvalet_protocol_hex(snapshot,16))goto rejected;
+        expire_receipt(now);
+        if(!s_receipt.length||strcmp(snapshot,s_receipt.id)){code="SNAPSHOT_EXPIRED_OR_UNKNOWN";goto rejected;}
+        if(strcmp(session,s_receipt.session)||strcmp(operation,s_receipt.operation)){code="NOT_AUTHORIZED";goto rejected;}
+        if(release){
+            memset(&s_receipt,0,sizeof(s_receipt));
+            n=snprintf(out,size,"{\"type\":\"admin_result\",\"protocol_version\":1,\"request_id\":\"%s\",\"operation_id\":\"%s\",\"snapshot_id\":\"%s\",\"accepted\":true,\"code\":\"RELEASED\"}",request,operation,snapshot);
+            goto done;
+        }
+        int64_t offset,count;char hex[1025];
+        if(!keyvalet_protocol_number(r,"offset",&offset)||!keyvalet_protocol_number(r,"length",&count)||count<1||count>KEYVALET_DIAGNOSTIC_CHUNK)goto rejected;
+        if((uint64_t)offset>s_receipt.length||(size_t)count>s_receipt.length-(size_t)offset){code="INVALID_RANGE";goto rejected;}
+        keyvalet_admin_hex((const uint8_t*)s_receipt.bytes+offset,(size_t)count,hex);
         n=snprintf(out,size,"{\"type\":\"admin_chunk\",\"protocol_version\":1,\"request_id\":\"%s\",\"operation_id\":\"%s\",\"snapshot_id\":\"%s\",\"offset\":%u,\"hex\":\"%s\"}",request,operation,snapshot,(unsigned)offset,hex);goto done;
     }
     if(!keyvalet_security_lifecycle_get(&lc)){code="TRUST_UNAVAILABLE";goto rejected;}
@@ -211,19 +261,30 @@ static int handle(int fd,const char *json,size_t length,const char *boot,const c
         if(usb||s_blocked||!keyvalet_admin_store_healthy()){code="TRANSFER_NOT_AUTHORIZED";goto rejected;}
         n=keyvalet_maintenance_transfer(r,session,out,size);goto done;
     }
+    if(!strcmp(type,"admin_diagnostics_release")){
+        const char *const fields[]={"type","protocol_version","request_id","snapshot_id"};
+        if(!lease){code="MAINTENANCE_AUTHORIZATION_REQUIRED";goto rejected;}
+        if(!keyvalet_protocol_fields(r,fields,4))goto rejected;
+        const char *snapshot=keyvalet_protocol_string(r,"snapshot_id");
+        char owner[66];snprintf(owner,sizeof(owner),"%s%c%s",session,KEYVALET_MAINTENANCE_OWNER,client->lease_id);
+        code=keyvalet_readiness_maintenance_release(owner,snapshot);
+        if(strcmp(code,"RELEASED"))goto rejected;
+        n=snprintf(out,size,"{\"type\":\"admin_result\",\"protocol_version\":1,\"request_id\":\"%s\",\"operation_id\":\"%s\",\"snapshot_id\":\"%s\",\"accepted\":true,\"code\":\"RELEASED\"}",request,client->lease_id,snapshot);
+        goto done;
+    }
     if(!strcmp(type,"admin_diagnostics_read")){
         const char *const fields[]={"type","protocol_version","request_id","snapshot_id","offset","length"};int64_t offset,count;
         if(!lease){code="MAINTENANCE_AUTHORIZATION_REQUIRED";goto rejected;}
         if(!keyvalet_protocol_fields(r,fields,6)||!keyvalet_protocol_number(r,"offset",&offset)||!keyvalet_protocol_number(r,"length",&count))goto rejected;
-        const char *snapshot_id=keyvalet_protocol_string(r,"snapshot_id");char owner[66],hex[1025];snprintf(owner,sizeof(owner),"%s:%s",session,client->lease_id);
+        const char *snapshot_id=keyvalet_protocol_string(r,"snapshot_id");char owner[66],hex[1025];snprintf(owner,sizeof(owner),"%s%c%s",session,KEYVALET_MAINTENANCE_OWNER,client->lease_id);
         code=keyvalet_readiness_maintenance_read(owner,snapshot_id,(size_t)offset,(size_t)count,hex);if(strcmp(code,"OK"))goto rejected;
         n=snprintf(out,size,"{\"type\":\"admin_chunk\",\"protocol_version\":1,\"request_id\":\"%s\",\"snapshot_id\":\"%s\",\"offset\":%u,\"hex\":\"%s\"}",request,snapshot_id,(unsigned)offset,hex);goto done;
     }
     if(!strcmp(type,"admin_diagnostics_begin")){
         const char *const fields[]={"type","protocol_version","request_id"};if(!keyvalet_protocol_fields(r,fields,3))goto rejected;
         if(!lease){code="MAINTENANCE_AUTHORIZATION_REQUIRED";goto rejected;}
-        char owner[66];snprintf(owner,sizeof(owner),"%s:%s",session,client->lease_id);keyvalet_snapshot_info_t info;
-        code=keyvalet_readiness_maintenance_snapshot(owner,NULL,0,&info);if(strcmp(code,"OK"))goto rejected;
+        char owner[66];snprintf(owner,sizeof(owner),"%s%c%s",session,KEYVALET_MAINTENANCE_OWNER,client->lease_id);keyvalet_snapshot_info_t info;
+        code=keyvalet_readiness_maintenance_snapshot(owner,&info);if(strcmp(code,"OK"))goto rejected;
         n=snprintf(out,size,"{\"type\":\"admin_diagnostics_snapshot\",\"protocol_version\":1,\"request_id\":\"%s\",\"operation_id\":\"%s\",\"snapshot_id\":\"%s\",\"snapshot_sha256\":\"%s\",\"snapshot_bytes\":%u}",request,client->lease_id,info.id,info.sha256,(unsigned)info.length);goto done;
     }
     if(strcmp(type,"admin_proof"))goto rejected;
@@ -232,6 +293,8 @@ static int handle(int fd,const char *json,size_t length,const char *boot,const c
     keyvalet_admin_challenge_t *c=&client->challenge;
     if(usb&&(KV_ADMIN_MAINTENANCE(c->action)||c->action==KV_ADMIN_ENABLED||c->action==KV_ADMIN_CONFIG||c->action==KV_ADMIN_BIND||c->action==KV_ADMIN_ACK)){code="USB_OPERATION_NOT_ALLOWED";goto rejected;}
     if(usb&&c->action!=KV_ADMIN_VERIFY&&!physical){code="PHYSICAL_CONFIRMATION_REQUIRED";goto rejected;}
+    code=reserve_receipt(session,opid);
+    if(strcmp(code,"OK"))goto rejected;
     if(c->action==KV_ADMIN_RELEASE){
         if(!usb||!physical){code="RECOVERY_USB_PHYSICAL_REQUIRED";goto rejected;}
         if(s_blocked||!keyvalet_admin_store_healthy()){code="RECONCILIATION_REQUIRED";goto rejected;}
@@ -243,15 +306,16 @@ static int handle(int fd,const char *json,size_t length,const char *boot,const c
         if(strcmp(code,"AUTHORIZED")||keyvalet_security_admin_consume(&lc,opid,c->challenge,
             canonical,keyvalet_protocol_string(r,"signature"),issued,expires)!=ESP_OK){code="AUTHORIZATION_OR_REPLAY_REJECTED";goto rejected;}
         code=keyvalet_release_begin(c,opid);
-        n=result(out,size,request,opid,!strcmp(code,"RELEASE_INTENT_DURABLE_REBOOT_REQUIRED"),code,NULL,session);
+        n=result(out,size,request,opid,!strcmp(code,"RELEASE_INTENT_DURABLE_REBOOT_REQUIRED"),code,NULL);
         goto done;
     }
     memset(&s_work,0,sizeof(s_work));s_work.action=c->action;s_work.payload_length=c->length;memcpy(s_work.payload,c->payload,c->length);keyvalet_admin_unhex(opid,s_work.operation_id,16);keyvalet_admin_unhex(c->request_id,s_work.request_id,16);
     if(c->action==KV_ADMIN_VERIFY){s_work.outcome=KV_ADMIN_APPLIED;
         if(!sign_result(&s_work,boot)){code="RECEIPT_UNAVAILABLE";goto rejected;}
+        if(client->lease_id[0])keyvalet_readiness_maintenance_cleanup(session);
         keyvalet_protocol_number(r,"expires_at",&client->lease_expires);client->lease_deadline=now+(client->lease_expires-utc)*1000000;
         memcpy(client->lease_generation,generation,32);memcpy(client->lease_id,c->challenge,32);client->lease_id[32]=0;
-        n=result(out,size,request,opid,true,"VERIFIED",&s_work,session);strcpy(client->receipt_id,opid);goto done;
+        n=result(out,size,request,opid,true,"VERIFIED",&s_work);goto done;
     }
     if(!keyvalet_admin_store_healthy()||s_blocked){code="RECONCILIATION_REQUIRED";goto rejected;}
     if(!keyvalet_maintenance_action_allowed(c->action)){code="MAINTENANCE_BUSY";goto rejected;}
@@ -271,7 +335,7 @@ static int handle(int fd,const char *json,size_t length,const char *boot,const c
         s_work.outcome=KV_ADMIN_UNCERTAIN;
         keyvalet_journal_post(KEYVALET_EVENT_MAINTENANCE_OUTCOME,0,c->action,keyvalet_journal_operation(opid),s_work.outcome);
         if(!sign_result(&s_work,boot)){code="RECONCILIATION_REQUIRED";goto rejected;}
-        n=result(out,size,request,opid,true,"ACTIVATION_PENDING",&s_work,session);strcpy(client->receipt_id,opid);goto done;
+        n=result(out,size,request,opid,true,"ACTIVATION_PENDING",&s_work);goto done;
     }
     keyvalet_readiness_service_revoke();(void)keyvalet_status_led_set_automatic(keyvalet_hardware_profile(),false);
     uint8_t actual[32];bool known=state_hash(c->action,actual);
@@ -291,13 +355,15 @@ static int handle(int fd,const char *json,size_t length,const char *boot,const c
     if(usb&&physical)keyvalet_journal_post(KEYVALET_EVENT_PHYSICAL_CONFIRMATION,0,2,0,0);
     const char *reason=s_work.outcome==KV_ADMIN_APPLIED?"APPLIED":s_work.outcome==KV_ADMIN_UNCERTAIN?"PERSISTENCE_UNCERTAIN":
         e==ESP_ERR_TIMEOUT?"REPLAY_CLOCK_REQUIRED":e==ESP_ERR_NOT_ALLOWED?"AUTHORIZATION_OR_REPLAY_REJECTED":e==ESP_ERR_INVALID_STATE?"STATE_CONFLICT":"OPERATION_REJECTED";
-    n=result(out,size,request,opid,s_work.outcome==KV_ADMIN_APPLIED,reason,&s_work,session);strcpy(client->receipt_id,opid);goto done;
+    n=result(out,size,request,opid,s_work.outcome==KV_ADMIN_APPLIED,reason,&s_work);goto done;
 rejected:
     if(s_blocked||!keyvalet_admin_store_healthy()||!keyvalet_security_is_available()){
         keyvalet_readiness_service_revoke();(void)keyvalet_status_led_set_automatic(keyvalet_hardware_profile(),false);
     }
-    n=result(out,size,request,opid,false,code,NULL,session);
-done:cJSON_Delete(r);return n;
+    n=result(out,size,request,opid,false,code,NULL);
+done:
+    if(!s_receipt.length)memset(&s_receipt,0,sizeof(s_receipt));
+    cJSON_Delete(r);return n;
 }
 bool keyvalet_admin_service_journal_authorized(int fd){
     if(keyvalet_release_blocked())return false;
@@ -318,14 +384,18 @@ bool keyvalet_admin_service_journal_authorized(int fd){
     xSemaphoreGive(s_lock);return allowed;
 }
 int keyvalet_admin_service_handle(int fd,const char *json,size_t length,char *out,size_t capacity){
-    char boot[33],session[33];if(!s_lock||!keyvalet_readiness_service_binding(fd,boot,session))return result(out,capacity,"","",false,"SESSION_REQUIRED",NULL,"");
-    xSemaphoreTake(s_lock,portMAX_DELAY);int n=handle(fd,json,length,boot,session,false,false,out,capacity);xSemaphoreGive(s_lock);return n;
+    char boot[33],session[33];if(!s_lock)return result(out,capacity,"","",false,"SESSION_REQUIRED",NULL);
+    xSemaphoreTake(s_lock,portMAX_DELAY);
+    int n=keyvalet_readiness_service_binding(fd,boot,session)?
+        handle(fd,json,length,boot,session,false,false,out,capacity):
+        result(out,capacity,"","",false,"SESSION_REQUIRED",NULL);
+    xSemaphoreGive(s_lock);return n;
 }
 int keyvalet_admin_service_usb(const char *json,size_t length,const char boot[33],const char session[33],bool physical,char *out,size_t capacity){
 #ifdef CONFIG_KEYVALET_RECOVERY_ONLY
     if(!s_lock||!keyvalet_protocol_hex(boot,16)||!keyvalet_protocol_hex(session,16))return -1;
     xSemaphoreTake(s_lock,portMAX_DELAY);int n=handle(-83,json,length,boot,session,true,physical,out,capacity);xSemaphoreGive(s_lock);return n;
 #else
-    (void)json;(void)length;(void)boot;(void)session;(void)physical;return result(out,capacity,"","",false,"RECOVERY_IMAGE_REQUIRED",NULL,"");
+    (void)json;(void)length;(void)boot;(void)session;(void)physical;return result(out,capacity,"","",false,"RECOVERY_IMAGE_REQUIRED",NULL);
 #endif
 }

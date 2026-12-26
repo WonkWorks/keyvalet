@@ -5,7 +5,7 @@ static void dual_hash(uint8_t out[32]){
     CHECK(!mbedtls_sha256(text,sizeof(text),out,0));
 }
 static void dual_binding(uint8_t *p,size_t n){common(p,n);memset(p+40,0x77,16);dual_hash(p+56);}
-static void dual_result(cJSON *r,const char *expected){code(r,expected);cJSON_Delete(r);}
+static void dual_result(cJSON *r,const char *expected){code(r,expected);finish_result(r,10);}
 static void dual_preserved(void){
     cell_t *trust=find("keyvalet","trust_v1",false);
     CHECK(trust&&!memcmp(trust->bytes,disk->dual_baseline_trust,512));

@@ -82,7 +82,11 @@ static bool ota_open,ota_fail_write,ota_fail_end,selection_error_after;
 static esp_ota_img_states_t ota_state=ESP_OTA_IMG_VALID;
 static const keyvalet_hardware_profile_t profile={.name="host-only",.lock_gpio={10,3},.sensor_gpio={6,7,18,19},.status_led_gpio=4,.button_gpio=2,.solenoid_active_high=true,.solenoid_pulse_ms=350,.lock_recovery_ms=2000,.input_debounce_ms=30,.button_pairing_hold_ms=5000,.button_restart_hold_ms=10000};
 #define CHECK(x) do{if(!(x)){fprintf(stderr,"check failed at %s:%d: %s\n",__FILE__,__LINE__,#x);abort();}checks++;}while(0)
-void esp_fill_random(void *out,size_t n){assert(getrandom(out,n,0)==(ssize_t)n);}
+static bool fail_receipt_id;
+void esp_fill_random(void *out,size_t n){
+    if(fail_receipt_id && n==16){memset(out,0,n);return;}
+    assert(getrandom(out,n,0)==(ssize_t)n);
+}
 static int rng(void *c,uint8_t *out,size_t n){(void)c;esp_fill_random(out,n);return 0;}
 SemaphoreHandle_t xSemaphoreCreateMutex(void){SemaphoreHandle_t m=malloc(sizeof(*m));assert(m&&!pthread_mutex_init(m,NULL));return m;}
 int xSemaphoreTake(SemaphoreHandle_t m,unsigned t){(void)t;return !pthread_mutex_lock(m);}
@@ -175,7 +179,7 @@ static int usb_json(const char *json){size_t n=strlen(json);uint8_t header[35]={
     for(size_t offset=0;!total||offset<total;){size_t count=total?total-offset:100;if(count>100)count=100;uint8_t read[4]={5};keyvalet_admin_put(read+1,offset,2);read[3]=count;CHECK(usb_frame(read,4)&&usb_answer_count==3);total=strtoul(usb_answers[0],NULL,10);CHECK(total<sizeof(response));CHECK(keyvalet_admin_unhex(usb_answers[2],(uint8_t*)response+offset,count));offset+=count;}response[total]=0;return (int)total;
 }
 static cJSON *send(int fd,const char *json){int n=usb_mode?usb_json(json):keyvalet_admin_service_handle(fd,json,strlen(json),response,sizeof(response));CHECK(n>0&&(size_t)n<sizeof(response));cJSON *r=cJSON_Parse(response);CHECK(r);return r;}
-static const char *str(cJSON *r,const char *field){const char *s=keyvalet_protocol_string(r,field);CHECK(s);return s;}
+static const char *str(cJSON *r,const char *field){const char *s=keyvalet_protocol_string(r,field);if(!s)fprintf(stderr,"missing field %s\n",field);CHECK(s);return s;}
 static void code(cJSON *r,const char *expected){if(strcmp(str(r,"code"),expected))fprintf(stderr,"response: %s\n",response);CHECK(!strcmp(str(r,"code"),expected));}
 static void common(uint8_t *p,size_t n){memset(p,0,n);memset(p,usb_mode?0x44:(counter%250)+1,32);keyvalet_lifecycle_t lc;CHECK(keyvalet_security_lifecycle_get(&lc));keyvalet_admin_put(p+32,lc.policy_revision,8);}
 static cJSON *begin(keyvalet_admin_action_t action,const uint8_t *payload,size_t length,int fd){char hex[513],text[1024];keyvalet_admin_hex(payload,length,hex);snprintf(text,sizeof(text),"{\"type\":\"admin_begin\",\"protocol_version\":1,\"request_id\":\"%032x\",\"operation\":\"%s\",\"payload_hex\":\"%s\"}",counter,keyvalet_admin_action_name(action),hex);return send(fd,text);}
@@ -206,6 +210,28 @@ static void fresh(void){memset(disk,0,sizeof(*disk));memset(disk->flash,255,8192
     keyvalet_lifecycle_t lc={.uid="keyvalet-001122abcdef",.authority_epoch=1,.policy_revision=1,.state=KEYVALET_LC_ENROLLED};memset(lc.installation,1,32);memset(lc.lifecycle_epoch,2,16);memset(lc.transition,3,16);point(0,lc.active_key);mbedtls_sha256(lc.active_key,65,lc.active_fingerprint,0);uint8_t raw[512];CHECK(keyvalet_lifecycle_encode(&lc,raw));seed("keyvalet","trust_v1",raw,512);
     uint8_t marker[12]={0x4d,0x52,0x56,0x4b,2,0,12,0};keyvalet_admin_put(marker+8,keyvalet_replay_crc32(marker,8),4);seed("replay_nvs/replay","meta",marker,12);
 }
+static cJSON *release_receipt(cJSON *r,int fd)
+{
+    char query[384];
+    snprintf(query,sizeof(query),"{\"type\":\"admin_receipt_release\",\"protocol_version\":1,"
+        "\"request_id\":\"%032x\",\"operation_id\":\"%s\",\"snapshot_id\":\"%s\"}",
+        counter,str(r,"operation_id"),str(r,"snapshot_id"));
+    return send(fd,query);
+}
+
+static void finish_result(cJSON *r,int fd)
+{
+    if(!strcmp(str(r,"type"),"admin_result")&&cJSON_HasObjectItem(r,"snapshot_id")){
+        cJSON *released=release_receipt(r,fd);
+        code(released,"RELEASED");
+        CHECK(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(released,"accepted")));
+        CHECK(!strcmp(str(released,"operation_id"),str(r,"operation_id"))&&
+              !strcmp(str(released,"snapshot_id"),str(r,"snapshot_id")));
+        cJSON_Delete(released);
+    }
+    cJSON_Delete(r);
+}
+
 static void verify_receipt(cJSON *r){
     char bytes[KEYVALET_ADMIN_STATE_MAX+1]={0},query[512],id[33],snapshot[33],expected[65],nonce[65],sig[129];strcpy(id,str(r,"operation_id"));strcpy(snapshot,str(r,"snapshot_id"));strcpy(expected,str(r,"snapshot_sha256"));strcpy(nonce,str(r,"backend_nonce"));strcpy(sig,str(r,"receipt_signature"));
     size_t n=(size_t)cJSON_GetObjectItemCaseSensitive(r,"snapshot_bytes")->valueint;CHECK(n<=KEYVALET_ADMIN_STATE_MAX);
@@ -251,21 +277,21 @@ static void security_matrix(void){initialize();uint8_t p[40];common(p,40);
     const char *fields[]={"device_uid","installation_id_sha256","lifecycle_epoch","active_authority_epoch","device_policy_revision","boot_id","session_id","challenge","operation","payload_sha256","request_id"};
     for(unsigned i=0;i<sizeof(fields)/sizeof(fields[0]);i++){micros+=2000000;cJSON *c=begin(KV_ADMIN_VERIFY,p,40,10);cJSON *r=proof(c,0,10,fields[i],!strcmp(fields[i],"request_id")?"ffffffffffffffffffffffffffffffff":"wrong-binding");code(r,"BINDING_MISMATCH");cJSON_Delete(r);}
     cJSON *r=operate(KV_ADMIN_VERIFY,p,40,1);code(r,"INVALID_SIGNATURE");cJSON_Delete(r);
-    r=operate(KV_ADMIN_VERIFY,p,40,0);code(r,"VERIFIED");verify_receipt(r);cJSON_Delete(r);r=send(10,last_proof);code(r,"CHALLENGE_USED");cJSON_Delete(r);
+    r=operate(KV_ADMIN_VERIFY,p,40,0);code(r,"VERIFIED");verify_receipt(r);finish_result(r,10);r=send(10,last_proof);code(r,"CHALLENGE_USED");cJSON_Delete(r);
     micros+=2000000;cJSON *c=begin(KV_ADMIN_VERIFY,p,40,10);micros+=30000000;r=proof(c,0,10,NULL,NULL);code(r,"CHALLENGE_EXPIRED");cJSON_Delete(r);
     for(unsigned i=0;i<3;i++){issued_offset=i==0?16:0;expires_offset=i==1?0:i==2?61:60;r=operate(KV_ADMIN_VERIFY,p,40,0);code(r,"PROOF_EXPIRED");cJSON_Delete(r);}issued_offset=0;expires_offset=60;
     micros+=2000000;unsigned before=disk->writes;r=send(10,"{\"type\":\"admin_begin\",\"protocol_version\":1,\"request_id\":\"11111111111111111111111111111111\",\"operation\":\"FACTORY_RESET\",\"payload_hex\":\"00\"}");code(r,"UNSUPPORTED_OPERATION");cJSON_Delete(r);CHECK(before==disk->writes);
-    uint8_t enabled[41];common(enabled,41);unsigned original=counter;r=operate(KV_ADMIN_ENABLED,enabled,41,0);code(r,"APPLIED");verify_receipt(r);cJSON_Delete(r);
+    uint8_t enabled[41];common(enabled,41);unsigned original=counter;r=operate(KV_ADMIN_ENABLED,enabled,41,0);code(r,"APPLIED");verify_receipt(r);finish_result(r,10);
     counter=original;common(enabled,41);before=disk->writes;r=operate(KV_ADMIN_ENABLED,enabled,41,0);code(r,"DURABLE_INTENT_REJECTED");cJSON_Delete(r);CHECK(before==disk->writes);counter+=10;
-    common(p,40);micros+=2000000;c=begin(KV_ADMIN_VERIFY,p,40,10);common(enabled,41);cJSON *other=begin(KV_ADMIN_ENABLED,enabled,41,11);utc+=2;micros+=2000000;r=proof(other,0,11,NULL,NULL);code(r,"APPLIED");cJSON_Delete(r);r=proof(c,0,10,NULL,NULL);code(r,"POLICY_CHANGED");cJSON_Delete(r);
+    common(p,40);micros+=2000000;c=begin(KV_ADMIN_VERIFY,p,40,10);common(enabled,41);cJSON *other=begin(KV_ADMIN_ENABLED,enabled,41,11);utc+=2;micros+=2000000;r=proof(other,0,11,NULL,NULL);code(r,"APPLIED");finish_result(r,11);r=proof(c,0,10,NULL,NULL);code(r,"POLICY_CHANGED");cJSON_Delete(r);
     keyvalet_admin_log_t copy=*keyvalet_admin_store_latest();uint8_t raw[2048];CHECK(keyvalet_admin_log_encode(&copy,raw));
     for(unsigned i=0;i<2048;i++){keyvalet_admin_log_t decoded;raw[i]^=128;CHECK(!keyvalet_admin_log_decode(raw,sizeof(raw),&decoded));raw[i]^=128;}
     /* Receipt and maintenance roles stay distinct even if a chosen operation
      * ID exactly equals the challenge-derived maintenance owner token. */
     common(p,40);micros+=2000000;c=begin(KV_ADMIN_VERIFY,p,40,10);memcpy(operation_override,str(c,"challenge"),32);operation_override[32]=0;
-    char colliding[33];strcpy(colliding,operation_override);r=proof(c,0,10,NULL,NULL);code(r,"VERIFIED");cJSON_Delete(r);micros+=50000000;utc+=50;
+    char colliding[33];strcpy(colliding,operation_override);r=proof(c,0,10,NULL,NULL);code(r,"VERIFIED");finish_result(r,10);micros+=50000000;utc+=50;
     r=send(10,"{\"type\":\"admin_diagnostics_begin\",\"protocol_version\":1,\"request_id\":\"11111111111111111111111111111111\"}");CHECK(!strcmp(str(r,"type"),"admin_diagnostics_snapshot"));char snapshot_id[33];strcpy(snapshot_id,str(r,"snapshot_id"));cJSON_Delete(r);
-    char read[512];snprintf(read,sizeof(read),"{\"type\":\"admin_read\",\"protocol_version\":1,\"request_id\":\"11111111111111111111111111111111\",\"operation_id\":\"%s\",\"snapshot_id\":\"%s\",\"offset\":0,\"length\":16}",colliding,snapshot_id);r=send(10,read);code(r,"NOT_AUTHORIZED");cJSON_Delete(r);
+    char read[512];snprintf(read,sizeof(read),"{\"type\":\"admin_read\",\"protocol_version\":1,\"request_id\":\"11111111111111111111111111111111\",\"operation_id\":\"%s\",\"snapshot_id\":\"%s\",\"offset\":0,\"length\":16}",colliding,snapshot_id);r=send(10,read);code(r,"SNAPSHOT_EXPIRED_OR_UNKNOWN");cJSON_Delete(r);
     micros+=11000000;utc+=11;snprintf(read,sizeof(read),"{\"type\":\"admin_diagnostics_read\",\"protocol_version\":1,\"request_id\":\"11111111111111111111111111111111\",\"snapshot_id\":\"%s\",\"offset\":0,\"length\":16}",snapshot_id);r=send(10,read);code(r,"MAINTENANCE_AUTHORIZATION_REQUIRED");cJSON_Delete(r);
     CHECK(!keyvalet_admin_service_journal_authorized(10));
     printf("ADMIN security matrix: %u assertions passed\n",checks);
@@ -289,36 +315,36 @@ static void acceptance(void){initialize();uint8_t p[256];common(p,40);unsigned w
     CHECK(!keyvalet_admin_service_journal_authorized(11));
     CHECK(!keyvalet_admin_service_journal_authorized(-83));
     CHECK(!keyvalet_settings_operational_allowed());
-    char owner[33];strcpy(owner,str(r,"operation_id"));const char *snapshot_id=str(r,"snapshot_id");char request[384];snprintf(request,sizeof(request),"{\"type\":\"admin_read\",\"protocol_version\":1,\"request_id\":\"%032x\",\"operation_id\":\"%s\",\"snapshot_id\":\"%s\",\"offset\":0,\"length\":64}",counter,owner,snapshot_id);cJSON *chunk=send(10,request);CHECK(!strcmp(str(chunk,"type"),"admin_chunk"));cJSON_Delete(chunk);chunk=send(11,request);code(chunk,"NOT_AUTHORIZED");cJSON_Delete(chunk);cJSON_Delete(r);
+    char owner[33];strcpy(owner,str(r,"operation_id"));const char *snapshot_id=str(r,"snapshot_id");char request[384];snprintf(request,sizeof(request),"{\"type\":\"admin_read\",\"protocol_version\":1,\"request_id\":\"%032x\",\"operation_id\":\"%s\",\"snapshot_id\":\"%s\",\"offset\":0,\"length\":64}",counter,owner,snapshot_id);cJSON *chunk=send(10,request);CHECK(!strcmp(str(chunk,"type"),"admin_chunk"));cJSON_Delete(chunk);chunk=send(11,request);code(chunk,"NOT_AUTHORIZED");cJSON_Delete(chunk);finish_result(r,10);
     r=send(10,"{\"type\":\"admin_diagnostics_begin\",\"protocol_version\":1,\"request_id\":\"11111111111111111111111111111111\"}");CHECK(!strcmp(str(r,"type"),"admin_diagnostics_snapshot"));cJSON_Delete(r);CHECK(keyvalet_readiness_service_count()==0&&!keyvalet_status_led_is_on());
     /* Unapproved schema-5 defaults cannot be enabled. */
     common(p,41);p[40]=1;r=operate(KV_ADMIN_ENABLED,p,41,0);code(r,"ENABLE_PREREQUISITES_REQUIRED");cJSON_Delete(r);
-    keyvalet_settings_t settings;CHECK(keyvalet_settings_get(&settings)==ESP_OK);settings.channels_approved=true;settings.sensor_enabled[2]=true;settings.sensor_monitoring_enabled[2]=true;common(p,88);CHECK(keyvalet_settings_v5_encode(&settings,p+40));r=operate(KV_ADMIN_CONFIG,p,88,0);code(r,"APPLIED");cJSON_Delete(r);CHECK(keyvalet_settings_get(&settings)==ESP_OK&&settings.revision==2&&settings.sensor_enabled[2]);
-    keyvalet_journal_stats_t journal;CHECK(keyvalet_journal_get_stats(&journal)==ESP_OK);common(p,112);p[40]=1;keyvalet_admin_put(p+56,journal.produced_sequence,8);keyvalet_admin_put(p+64,0,8);mbedtls_sha256(disk->flash,8192,p+80,0);r=operate(KV_ADMIN_BIND,p,112,0);code(r,"APPLIED");cJSON_Delete(r);
+    keyvalet_settings_t settings;CHECK(keyvalet_settings_get(&settings)==ESP_OK);settings.channels_approved=true;settings.sensor_enabled[2]=true;settings.sensor_monitoring_enabled[2]=true;common(p,88);CHECK(keyvalet_settings_v5_encode(&settings,p+40));r=operate(KV_ADMIN_CONFIG,p,88,0);code(r,"APPLIED");finish_result(r,10);CHECK(keyvalet_settings_get(&settings)==ESP_OK&&settings.revision==2&&settings.sensor_enabled[2]);
+    keyvalet_journal_stats_t journal;CHECK(keyvalet_journal_get_stats(&journal)==ESP_OK);common(p,112);p[40]=1;keyvalet_admin_put(p+56,journal.produced_sequence,8);keyvalet_admin_put(p+64,0,8);mbedtls_sha256(disk->flash,8192,p+80,0);r=operate(KV_ADMIN_BIND,p,112,0);code(r,"APPLIED");finish_result(r,10);
     common(p,41);p[40]=1;r=operate(KV_ADMIN_ENABLED,p,41,0);
 #ifdef CONFIG_KEYVALET_RECOVERY_ONLY
     code(r,"ENABLE_PREREQUISITES_REQUIRED");
 #else
     code(r,"APPLIED");keyvalet_lifecycle_t enabled;CHECK(keyvalet_security_lifecycle_get(&enabled)&&enabled.enabled);CHECK(keyvalet_settings_operational_allowed());
 #endif
-    cJSON_Delete(r);operational_ready();common(p,41);r=operate(KV_ADMIN_ENABLED,p,41,1);code(r,"INVALID_SIGNATURE");cJSON_Delete(r); /* READY is not ADMIN */
-    r=operate(KV_ADMIN_ENABLED,p,41,0);code(r,"APPLIED");cJSON_Delete(r);CHECK(!gpio[10]&&!gpio[3]&&keyvalet_readiness_service_count()==0&&!keyvalet_status_led_is_on());
-    CHECK(keyvalet_journal_get_stats(&journal)==ESP_OK);common(p,112);memcpy(p+40,journal.history.epoch,16);keyvalet_admin_put(p+56,journal.history.ack,8);keyvalet_admin_put(p+64,journal.produced_sequence,8);memset(p+80,4,32);r=operate(KV_ADMIN_ACK,p,112,0);code(r,"APPLIED");cJSON_Delete(r);
-    CHECK(keyvalet_journal_get_stats(&journal)==ESP_OK);common(p,112);memcpy(p+40,journal.history.epoch,16);keyvalet_admin_put(p+56,journal.history.ack,8);keyvalet_admin_put(p+64,journal.produced_sequence+100,8);memset(p+80,4,32);r=operate(KV_ADMIN_ACK,p,112,0);code(r,"STATE_CONFLICT");cJSON_Delete(r);
-    keyvalet_admin_put(p+64,journal.history.ack,8);p[40]^=128;r=operate(KV_ADMIN_ACK,p,112,0);code(r,"STATE_CONFLICT");cJSON_Delete(r);
+    finish_result(r,10);operational_ready();common(p,41);r=operate(KV_ADMIN_ENABLED,p,41,1);code(r,"INVALID_SIGNATURE");cJSON_Delete(r); /* READY is not ADMIN */
+    r=operate(KV_ADMIN_ENABLED,p,41,0);code(r,"APPLIED");finish_result(r,10);CHECK(!gpio[10]&&!gpio[3]&&keyvalet_readiness_service_count()==0&&!keyvalet_status_led_is_on());
+    CHECK(keyvalet_journal_get_stats(&journal)==ESP_OK);common(p,112);memcpy(p+40,journal.history.epoch,16);keyvalet_admin_put(p+56,journal.history.ack,8);keyvalet_admin_put(p+64,journal.produced_sequence,8);memset(p+80,4,32);r=operate(KV_ADMIN_ACK,p,112,0);code(r,"APPLIED");finish_result(r,10);
+    CHECK(keyvalet_journal_get_stats(&journal)==ESP_OK);common(p,112);memcpy(p+40,journal.history.epoch,16);keyvalet_admin_put(p+56,journal.history.ack,8);keyvalet_admin_put(p+64,journal.produced_sequence+100,8);memset(p+80,4,32);r=operate(KV_ADMIN_ACK,p,112,0);code(r,"STATE_CONFLICT");finish_result(r,10);
+    keyvalet_admin_put(p+64,journal.history.ack,8);p[40]^=128;r=operate(KV_ADMIN_ACK,p,112,0);code(r,"STATE_CONFLICT");finish_result(r,10);
     p[40]^=128;keyvalet_admin_put(p+64,journal.history.ack-1,8);micros+=2000000;r=begin(KV_ADMIN_ACK,p,112,10);code(r,"INVALID_PAYLOAD");cJSON_Delete(r);
     /* Stage preserves current authority, abort preserves it, commit switches once. */
     for(unsigned pass=0;pass<2;pass++){
-        common(p,161);memset(p+40,9+pass,16);keyvalet_admin_put(p+56,2,8);point(1,p+64);mbedtls_sha256(p+64,65,p+129,0);r=operate(KV_ADMIN_STAGE,p,161,0);code(r,"APPLIED");cJSON_Delete(r);
+        common(p,161);memset(p+40,9+pass,16);keyvalet_admin_put(p+56,2,8);point(1,p+64);mbedtls_sha256(p+64,65,p+129,0);r=operate(KV_ADMIN_STAGE,p,161,0);code(r,"APPLIED");finish_result(r,10);
         keyvalet_lifecycle_t staged;CHECK(keyvalet_security_lifecycle_get(&staged)&&staged.state==KEYVALET_LC_STAGED&&!staged.enabled);uint8_t original[65];point(0,original);CHECK(!memcmp(staged.active_key,original,65));
-        if(!pass){common(p,88);memcpy(p+40,staged.transition,16);CHECK(keyvalet_admin_lifecycle_hash(&staged,p+56));r=operate(KV_ADMIN_ABORT,p,88,0);code(r,"APPLIED");cJSON_Delete(r);continue;}
+        if(!pass){common(p,88);memcpy(p+40,staged.transition,16);CHECK(keyvalet_admin_lifecycle_hash(&staged,p+56));r=operate(KV_ADMIN_ABORT,p,88,0);code(r,"APPLIED");finish_result(r,10);continue;}
         common(p,152);memcpy(p+40,staged.transition,16);CHECK(keyvalet_admin_lifecycle_hash(&staged,p+56));keyvalet_admin_challenge_t c={.lifecycle=staged};CHECK(keyvalet_readiness_service_binding(10,c.boot,c.session));char text[1024],sig[129];CHECK(keyvalet_admin_successor_canonical(&c,text,sizeof(text))>0);sign(1,text,sig);CHECK(keyvalet_admin_unhex(sig,p+88,64));
         p[88]^=1;r=operate(KV_ADMIN_COMMIT,p,152,0);code(r,"INVALID_TARGET");cJSON_Delete(r);p[88]^=1;
-        r=operate(KV_ADMIN_COMMIT,p,152,0);code(r,"APPLIED");cJSON_Delete(r);
+        r=operate(KV_ADMIN_COMMIT,p,152,0);code(r,"APPLIED");finish_result(r,10);
     }
     keyvalet_lifecycle_t rotated;CHECK(keyvalet_security_lifecycle_get(&rotated)&&rotated.authority_epoch==2&&!rotated.successor_present);common(p,40);r=operate(KV_ADMIN_VERIFY,p,40,0);code(r,"INVALID_SIGNATURE");cJSON_Delete(r);
-    r=operate(KV_ADMIN_VERIFY,p,40,1);code(r,"VERIFIED");cJSON_Delete(r);
-    common(p,40);r=operate(KV_ADMIN_DEAUTHORIZE,p,40,1);code(r,"APPLIED");cJSON_Delete(r);CHECK(keyvalet_security_lifecycle_get(&rotated)&&rotated.state==KEYVALET_LC_DEAUTHORIZED&&rotated.authority_epoch==3&&!rotated.enabled);CHECK(keyvalet_journal_get_stats(&journal)==ESP_OK&&keyvalet_history_bound(&journal.history));CHECK(!keyvalet_security_is_enrolled());
+    r=operate(KV_ADMIN_VERIFY,p,40,1);code(r,"VERIFIED");finish_result(r,10);
+    common(p,40);r=operate(KV_ADMIN_DEAUTHORIZE,p,40,1);code(r,"APPLIED");finish_result(r,10);CHECK(keyvalet_security_lifecycle_get(&rotated)&&rotated.state==KEYVALET_LC_DEAUTHORIZED&&rotated.authority_epoch==3&&!rotated.enabled);CHECK(keyvalet_journal_get_stats(&journal)==ESP_OK&&keyvalet_history_bound(&journal.history));CHECK(!keyvalet_security_is_enrolled());
     common(p,40);micros+=2000000;r=begin(KV_ADMIN_VERIFY,p,40,10);code(r,"NOT_ENROLLED");cJSON_Delete(r);
     printf("ADMIN actual integration normal/recovery: %u assertions passed\n",checks);
 }
@@ -338,7 +364,7 @@ static void fault_reboot(void){fault_key=NULL;fault_mode=0;counter=100;utc+=20;i
     const keyvalet_admin_log_t *last=keyvalet_admin_store_latest();CHECK(last->outcome==expected_recovered);CHECK(keyvalet_admin_store_healthy());
     keyvalet_lifecycle_t lc;CHECK(keyvalet_security_lifecycle_get(&lc));
     if(fault_action==2&&expected_recovered==KV_ADMIN_APPLIED_RECOVERED)CHECK(lc.state==KEYVALET_LC_DEAUTHORIZED&&!keyvalet_security_is_enrolled());
-    else {uint8_t p[40];common(p,40);unsigned key=fault_action==4&&expected_recovered==KV_ADMIN_APPLIED_RECOVERED?1:0;cJSON *r=operate(KV_ADMIN_VERIFY,p,40,key);code(r,"VERIFIED");verify_receipt(r);cJSON_Delete(r);
+    else {uint8_t p[40];common(p,40);unsigned key=fault_action==4&&expected_recovered==KV_ADMIN_APPLIED_RECOVERED?1:0;cJSON *r=operate(KV_ADMIN_VERIFY,p,40,key);code(r,"VERIFIED");verify_receipt(r);finish_result(r,10);
         /* Original operation identity remains consumed even under a new boot. */
         if(lc.state==KEYVALET_LC_ENROLLED){uint8_t policy[41];common(policy,41);counter=1;r=operate(KV_ADMIN_ENABLED,policy,41,key);code(r,"DURABLE_INTENT_REJECTED");cJSON_Delete(r);}
     }
@@ -365,7 +391,7 @@ static void physical_recovery(void){initialize();unsigned writes=disk->writes;ui
     uint8_t transfer[35]={2,1};CHECK(usb_frame(transfer,35));const uint8_t bad_offset[]={3,1,0,'{'};CHECK(!usb_frame(bad_offset,sizeof(bad_offset)));CHECK(usb_frame(transfer,35));const uint8_t data[]={3,0,0,'{'};CHECK(usb_frame(data,sizeof(data)));const uint8_t finish[]={4};CHECK(!usb_frame(finish,1));CHECK(disk->writes==writes);
     micros+=60000000;keyvalet_admin_usb_expire();CHECK(!keyvalet_admin_usb_physical_armed()&&!usb_frame(transfer,35));CHECK(usb_frame(arm,sizeof(arm)));
     CHECK(keyvalet_journal_append(KEYVALET_EVENT_SENSOR_OPEN,0,1)==ESP_OK);uint8_t original_record[64],original_tls[256];memcpy(original_record,disk->flash,64);memcpy(original_tls,tls_der,256);
-    micros+=5000000;keyvalet_admin_usb_button_release(5000);r=operate(KV_ADMIN_DEAUTHORIZE,p,40,0);code(r,"APPLIED");verify_receipt(r);cJSON_Delete(r);CHECK(!memcmp(original_record,disk->flash,64)&&!memcmp(original_tls,tls_der,256));
+    micros+=5000000;keyvalet_admin_usb_button_release(5000);r=operate(KV_ADMIN_DEAUTHORIZE,p,40,0);code(r,"APPLIED");verify_receipt(r);finish_result(r,10);CHECK(!memcmp(original_record,disk->flash,64)&&!memcmp(original_tls,tls_der,256));
     CHECK(!usb_frame(arm,sizeof(arm))); /* no authority-loss reset shortcut */
 #endif
     printf("ADMIN protected USB current-authority boundary: %u assertions passed\n",checks);
@@ -375,7 +401,7 @@ static void binding_witness(void){
     keyvalet_journal_cursor_blob_t cursor;keyvalet_journal_cursor_encode(&cursor,1);seed("keyvalet_sync","cursor_v1",&cursor,sizeof(cursor));
     uint8_t p[112],digest[32];uint64_t produced,ack;unsigned writes=disk->writes;
     CHECK(keyvalet_journal_binding_witness(digest,&produced,&ack)==ESP_OK&&ack==1&&disk->writes==writes);
-    common(p,40);cJSON *r=operate(KV_ADMIN_VERIFY,p,40,0);code(r,"VERIFIED");verify_receipt(r);cJSON_Delete(r);CHECK(disk->writes==writes);
+    common(p,40);cJSON *r=operate(KV_ADMIN_VERIFY,p,40,0);code(r,"VERIFIED");verify_receipt(r);finish_result(r,10);CHECK(disk->writes==writes);
     cell_t *old=find("keyvalet_sync","cursor_v1",false);CHECK(old);old->bytes[0]^=1;
     CHECK(keyvalet_journal_binding_witness(digest,&produced,&ack)!=ESP_OK);old->bytes[0]^=1;
     keyvalet_journal_cursor_encode(&cursor,UINT64_MAX);seed("keyvalet_sync","cursor_v1",&cursor,sizeof(cursor));
@@ -384,13 +410,13 @@ static void binding_witness(void){
     CHECK(keyvalet_journal_binding_witness(digest,&produced,&ack)==ESP_OK);
     common(p,112);p[40]=1;keyvalet_admin_put(p+56,produced,8);keyvalet_admin_put(p+64,ack,8);memcpy(p+80,digest,32);
     CHECK(keyvalet_journal_append(KEYVALET_EVENT_SENSOR_CLOSED,0,1)==ESP_OK);
-    r=operate(KV_ADMIN_BIND,p,112,0);code(r,"STATE_CONFLICT");cJSON_Delete(r);
+    r=operate(KV_ADMIN_BIND,p,112,0);code(r,"STATE_CONFLICT");finish_result(r,10);
     CHECK(keyvalet_journal_binding_witness(digest,&produced,&ack)==ESP_OK);
     common(p,112);p[40]=1;keyvalet_admin_put(p+56,produced,8);keyvalet_admin_put(p+64,ack,8);memcpy(p+80,digest,32);
-    r=operate(KV_ADMIN_BIND,p,112,0);code(r,"APPLIED");cJSON_Delete(r);
+    r=operate(KV_ADMIN_BIND,p,112,0);code(r,"APPLIED");finish_result(r,10);
     keyvalet_journal_stats_t journal;CHECK(keyvalet_journal_get_stats(&journal)==ESP_OK&&journal.history.ack==1);
     CHECK(keyvalet_journal_binding_witness(digest,&produced,&ack)!=ESP_OK);
-    common(p,40);r=operate(KV_ADMIN_VERIFY,p,40,0);code(r,"VERIFIED");verify_receipt(r);cJSON_Delete(r);
+    common(p,40);r=operate(KV_ADMIN_VERIFY,p,40,0);code(r,"VERIFIED");verify_receipt(r);finish_result(r,10);
     printf("ADMIN journal witness/legacy ACK: %u assertions passed\n",checks);
 }
 #include "m6_deauthorization_verify_cases.h"
@@ -399,6 +425,96 @@ static void inject_pending_input(void){sensor_observed(1,true,false,s_input_gene
 #include "operational_ws_handler.h"
 #include "operational_cases.h"
 #include "m6_maintenance_cases.h"
+static cJSON *diagnostic(int fd,const char *type,const char *id)
+{
+    char query[384],reply[2048];
+    snprintf(query,sizeof(query),"{\"type\":\"%s\",\"protocol_version\":1,\"request_id\":\"%032x\""
+        "%s%s%s}",type,counter,id?",\"snapshot_id\":\"":"",id?id:"",id?"\"":"");
+    if(!strncmp(type,"admin_",6))return send(fd,query);
+    int n=keyvalet_readiness_service_handle(fd,query,strlen(query),reply,sizeof(reply));
+    CHECK(n>0&&(size_t)n<sizeof(reply));
+    cJSON *r=cJSON_Parse(reply);CHECK(r);return r;
+}
+
+static void snapshot_contention(void)
+{
+    initialize();
+    maintenance_ready();
+    CHECK(keyvalet_readiness_service_connect(12,"https://staff.example.com"));
+    CHECK(keyvalet_readiness_service_connect(13,"https://staff.example.com"));
+    CHECK(!keyvalet_readiness_service_connect(14,"https://staff.example.com"));
+#ifndef CONFIG_KEYVALET_RECOVERY_ONLY
+    operational_ready_fd=11;operational_ready();operational_ready_fd=10;
+    cJSON *first=diagnostic(10,"diagnostics_begin",NULL);
+    cJSON *second=diagnostic(11,"diagnostics_begin",NULL);
+    CHECK(!strcmp(str(first,"type"),"diagnostics_snapshot"));
+    CHECK(!strcmp(str(second,"type"),"diagnostics_snapshot"));
+    micros+=1000000;utc++;
+    operational_ready();operational_ready_fd=11;operational_ready();operational_ready_fd=10;
+#endif
+    uint8_t verify[40],off[41];common(verify,40);common(off,41);
+    cJSON *receipt=operate(KV_ADMIN_VERIFY,verify,40,0);code(receipt,"VERIFIED");
+    verify_receipt(receipt);
+    cJSON *r=release_receipt(receipt,11);code(r,"NOT_AUTHORIZED");cJSON_Delete(r);
+    cJSON *bad=cJSON_Duplicate(receipt,true);
+    cJSON_ReplaceItemInObjectCaseSensitive(bad,"operation_id",cJSON_CreateString("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"));
+    r=release_receipt(bad,10);code(r,"NOT_AUTHORIZED");cJSON_Delete(r);cJSON_Delete(bad);
+    unsigned writes=disk->writes,signatures=receipt_signatures;
+    keyvalet_lifecycle_t before,after;
+    CHECK(keyvalet_security_lifecycle_get(&before));
+    r=operate(KV_ADMIN_ENABLED,off,41,0);code(r,"RECEIPT_OUTSTANDING");cJSON_Delete(r);
+    r=operate(KV_ADMIN_VERIFY,verify,40,0);code(r,"RECEIPT_OUTSTANDING");cJSON_Delete(r);
+    cJSON *challenge=begin(KV_ADMIN_ENABLED,off,41,12);
+    CHECK(!strcmp(str(challenge,"type"),"admin_challenge"));
+    r=proof(challenge,0,12,NULL,NULL);code(r,"RECEIPT_BUSY");cJSON_Delete(r);
+    CHECK(disk->writes==writes&&receipt_signatures==signatures);
+    CHECK(keyvalet_security_lifecycle_get(&after)&&after.policy_revision==before.policy_revision);
+    r=send(12,last_proof);code(r,"CHALLENGE_USED");cJSON_Delete(r);
+    verify_receipt(receipt);
+#ifndef CONFIG_KEYVALET_RECOVERY_ONLY
+    r=diagnostic(10,"admin_diagnostics_begin",NULL);code(r,"BUSY");cJSON_Delete(r);
+    r=diagnostic(10,"admin_diagnostics_release",str(first,"snapshot_id"));code(r,"NOT_AUTHORIZED");cJSON_Delete(r);
+    r=diagnostic(11,"diagnostics_release",str(first,"snapshot_id"));code(r,"NOT_AUTHORIZED");cJSON_Delete(r);
+    r=diagnostic(10,"diagnostics_release",str(first,"snapshot_id"));code(r,"RELEASED");cJSON_Delete(r);
+    cJSON_Delete(first);
+#endif
+    cJSON *maintenance=diagnostic(10,"admin_diagnostics_begin",NULL);
+    CHECK(!strcmp(str(maintenance,"type"),"admin_diagnostics_snapshot"));
+    r=diagnostic(10,"admin_diagnostics_begin",NULL);code(r,"SNAPSHOT_OUTSTANDING");cJSON_Delete(r);
+    r=diagnostic(11,"admin_diagnostics_release",str(maintenance,"snapshot_id"));
+    code(r,"MAINTENANCE_AUTHORIZATION_REQUIRED");cJSON_Delete(r);
+#ifndef CONFIG_KEYVALET_RECOVERY_ONLY
+    r=diagnostic(10,"diagnostics_release",str(maintenance,"snapshot_id"));code(r,"NOT_AUTHORIZED");cJSON_Delete(r);
+    r=diagnostic(11,"diagnostics_release",str(second,"snapshot_id"));code(r,"RELEASED");cJSON_Delete(r);
+    cJSON_Delete(second);
+#endif
+    r=diagnostic(10,"admin_diagnostics_release",str(maintenance,"snapshot_id"));code(r,"RELEASED");
+    CHECK(!strcmp(str(r,"operation_id"),str(maintenance,"operation_id")));cJSON_Delete(r);
+    r=diagnostic(10,"admin_diagnostics_release",str(maintenance,"snapshot_id"));code(r,"SNAPSHOT_EXPIRED_OR_UNKNOWN");cJSON_Delete(r);
+    cJSON_Delete(maintenance);
+    r=release_receipt(receipt,10);code(r,"RELEASED");cJSON_Delete(r);
+    fail_receipt_id=true;
+    r=operate(KV_ADMIN_ENABLED,off,41,0);code(r,"RECEIPT_UNAVAILABLE");cJSON_Delete(r);
+    fail_receipt_id=false;CHECK(disk->writes==writes);
+    r=operate(KV_ADMIN_ENABLED,off,41,0);code(r,"APPLIED");
+    cJSON *stale=release_receipt(receipt,10);code(stale,"SNAPSHOT_EXPIRED_OR_UNKNOWN");cJSON_Delete(stale);
+    cJSON_Delete(receipt);
+    verify_receipt(r);
+    micros+=29999999;
+    verify_receipt(r);
+    ++micros;
+    stale=release_receipt(r,10);code(stale,"SNAPSHOT_EXPIRED_OR_UNKNOWN");cJSON_Delete(stale);cJSON_Delete(r);
+    common(verify,40);receipt=operate(KV_ADMIN_VERIFY,verify,40,0);code(receipt,"VERIFIED");
+    maintenance=diagnostic(10,"admin_diagnostics_begin",NULL);
+    CHECK(!strcmp(str(maintenance,"type"),"admin_diagnostics_snapshot"));
+    keyvalet_readiness_service_disconnect(10);keyvalet_admin_service_disconnect(10);
+    CHECK(keyvalet_readiness_service_connect(10,"https://staff.example.com"));
+    r=diagnostic(10,"admin_diagnostics_release",str(maintenance,"snapshot_id"));
+    code(r,"MAINTENANCE_AUTHORIZATION_REQUIRED");cJSON_Delete(r);cJSON_Delete(maintenance);
+    r=release_receipt(receipt,10);code(r,"SNAPSHOT_EXPIRED_OR_UNKNOWN");cJSON_Delete(r);cJSON_Delete(receipt);
+    r=operate(KV_ADMIN_VERIFY,verify,40,0);code(r,"VERIFIED");finish_result(r,10);
+    printf("PASS snapshot ownership, contention, pre-mutation reservation and cleanup: %u checks\n",checks);
+}
 #include "m6_boot_health_cases.h"
 #include "m6_dual_cases.h"
 static void child(void (*test)(void)){pid_t pid=fork();CHECK(pid>=0);if(!pid){test();fflush(stdout);_exit(0);}int status;CHECK(waitpid(pid,&status,0)==pid);CHECK(WIFEXITED(status)&&!WEXITSTATUS(status));}
@@ -413,6 +529,7 @@ int main(void){dual_step=getenv("KEYVALET_DUAL_STEP");int fd=-1;if(dual_step){fd
         if(operational_case==12)child(operational_reboot);
     }
 #endif
+    fresh();child(snapshot_contention);
     fresh();child(acceptance);fresh();child(security_matrix);fresh();child(physical_recovery);fresh();child(binding_witness);
     fresh();child(post_deauthorization_lost_receipt);fresh();child(post_deauthorization_missing_receipt);
     fresh();child(post_deauthorization_enrolled);fresh();child(post_deauthorization_uncertain);

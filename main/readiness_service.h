@@ -18,10 +18,11 @@ int keyvalet_readiness_service_handle(int fd,const char *json,size_t length,char
 /* Connection/boot binding, not READY or administrative authorization. */
 bool keyvalet_readiness_service_binding(int fd,char boot[33],char session[33]);
 bool keyvalet_readiness_service_boot(char boot[33]);
-void keyvalet_readiness_maintenance_release(const char *session);
+void keyvalet_readiness_maintenance_cleanup(const char *session);
+const char *keyvalet_readiness_maintenance_release(const char *owner,const char *id);
 typedef struct {char id[33],sha256[65];size_t length;} keyvalet_snapshot_info_t;
 /* Internal ADMIN-only wrappers, sharing the existing TWO snapshot slots. */
 const char *keyvalet_readiness_maintenance_snapshot(const char *owner,
-    const char *receipt_bytes,size_t receipt_length,keyvalet_snapshot_info_t *info);
+    keyvalet_snapshot_info_t *info);
 const char *keyvalet_readiness_maintenance_read(const char *owner,const char *id,
     size_t offset,size_t length,char hex[1025]);

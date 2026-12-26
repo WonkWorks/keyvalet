@@ -33,6 +33,7 @@ with tempfile.TemporaryDirectory(prefix='keyvalet-readiness-') as directory:
             getattr(f,name).restype=C.c_char_p
         f.fixture_connect.argtypes=[C.c_int,C.c_char_p]
         f.fixture_handle.argtypes=[C.c_int,C.c_char_p]
+        f.fixture_exchange.argtypes=[C.c_int,C.c_char_p,C.c_char_p,C.c_size_t]
         f.fixture_sign.argtypes=[C.c_char_p,C.c_int]
         def send(value,fd=10):
             text=value if isinstance(value,str) else json.dumps(value,separators=(',',':'))
@@ -40,15 +41,16 @@ with tempfile.TemporaryDirectory(prefix='keyvalet-readiness-') as directory:
         def reset():
             f.fixture_reset();check(f.fixture_connect(10,b'https://staff.example.com')==1)
         def begin(fd=10):return send({'type':'readiness_begin','protocol_version':1,'request_id':'11'*16},fd)
-        def proof(c,bad=False):
+        def proof(c,bad=False,authorization='22'*16):
             p={k:v for k,v in c.items() if k not in ('challenge_expires_in_s',)}
-            p.update(type='readiness_proof',origin='https://staff.example.com',authorization_id='22'*16,issued_at=1800000000,expires_at=1800000060)
+            p.update(type='readiness_proof',origin='https://staff.example.com',authorization_id=authorization,issued_at=1800000000,expires_at=1800000060)
             keys=['device_uid','installation_id_sha256','lifecycle_epoch','authority_epoch','authority_sha256','device_policy_revision','boot_id','session_id','challenge','origin','authorization_id','issued_at','expires_at']
             text='KEYVALET-READINESS-V1\n'+'\n'.join(str(p[k]) for k in keys)+'\nOPERATIONAL_READY\n'
             p['signature']=f.fixture_sign(text.encode(),int(bad)).decode()
             return p
         reset()
         identity=json.loads(f.fixture_identity(10));check(identity['connection_state']=='CONNECTED_UNVERIFIED')
+        check(identity['capabilities']['snapshot_release_v1'] is True)
         check('trust' not in identity and 'network' not in identity and 'tls' not in identity)
         check(f.fixture_count()==0 and f.fixture_led(0)==0)
         # The LED poll does fresh OTA reads only after the durable journal gate.
@@ -195,7 +197,37 @@ with tempfile.TemporaryDirectory(prefix='keyvalet-readiness-') as directory:
         check('snapshot_id' in send({'type':'diagnostics_begin','protocol_version':1,'request_id':'55'*16},11))
         check(f.fixture_connect(12,b'https://staff.example.com')==1);f.fixture_advance(1);check(send(proof(begin(12)),12)['accepted'])
         check(send({'type':'diagnostics_begin','protocol_version':1,'request_id':'55'*16},12)['code']=='BUSY')
-        f.fixture_advance(29);check(send(read)['code']=='SNAPSHOT_EXPIRED_OR_UNKNOWN')
+        def exchange(frame):
+            fd,body=frame
+            output=C.create_string_buffer(2048)
+            n=f.fixture_exchange(fd,json.dumps(body).encode(),output,len(output))
+            assert 0<n<len(output)
+            return json.loads(output.value)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            responses=list(pool.map(exchange,[(fd,proof(begin(fd))) for fd in (10,11)]))
+            check(all(item['accepted'] for item in responses))
+            check(f.fixture_count()==3)
+            check('hex' in send(read))
+        release={'type':'diagnostics_release','protocol_version':1,'request_id':'77'*16,'snapshot_id':meta['snapshot_id']}
+        check(send(release,11)['code']=='NOT_AUTHORIZED')
+        check(send(dict(release,offset=0))['code']=='MALFORMED')
+        check(send(dict(release,snapshot_id='xx'*16))['code']=='MALFORMED')
+        check(send(read)['hex']==send(read)['hex'])
+        check(send(release)==dict(release,type='diagnostics_result',accepted=True,code='RELEASED'))
+        check(send(release)['code']=='SNAPSHOT_EXPIRED_OR_UNKNOWN')
+        f.fixture_advance(1)
+        replacement=send({'type':'diagnostics_begin','protocol_version':1,'request_id':'55'*16},12)
+        check(replacement['snapshot_id']!=meta['snapshot_id'])
+        check(send(release,12)['code']=='SNAPSHOT_EXPIRED_OR_UNKNOWN')
+        check('hex' in send(dict(read,snapshot_id=replacement['snapshot_id']),12))
+        f.fixture_disconnect(12)
+        check(send(dict(release,snapshot_id=replacement['snapshot_id']),12)['code']=='NOT_AUTHORIZED')
+        check(send(proof(begin(11),authorization='ab'*16),11)['accepted'])
+        check('snapshot_id' in send({'type':'diagnostics_begin','protocol_version':1,'request_id':'55'*16},11))
+        meta=send({'type':'diagnostics_begin','protocol_version':1,'request_id':'33'*16})
+        read['snapshot_id']=meta['snapshot_id']
+        f.fixture_advance(30);check(send(read)['code']=='SNAPSHOT_EXPIRED_OR_UNKNOWN')
+        check(send(dict(release,snapshot_id=meta['snapshot_id']))['code']=='SNAPSHOT_EXPIRED_OR_UNKNOWN')
         f.fixture_network(0);d=json.loads(f.fixture_disconnected_diagnostics());check(d['network']['ipv4'] is None)
         # A policy change destroys old snapshots even if a new proof deliberately
         # reuses the authorization ID on the still-open connection.

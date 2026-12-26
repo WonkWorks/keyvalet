@@ -283,14 +283,15 @@ trust anchor or general signing interface is introduced.
 
 `admin_result` carries request/operation IDs, acceptance/reason, receipt nonce,
 signature, durable sequence and snapshot ID/hash/length. `admin_read` retrieves
-owned receipt bytes in at most 512-byte chunks. Receipts share the existing two
-global snapshot slots, 30-second TTL and connection ownership. A new result
-replaces that session's previous snapshots. A final receipt remains readable by
-its owning session after disable/cutover/deauthorization, until its normal TTL.
+owned receipt bytes in at most 512-byte chunks. Dev4 reserves a separate
+1536-byte buffer before mutation. A second proof cannot replace an outstanding
+receipt. A final receipt remains readable by its owning session after
+disable/cutover/deauthorization until release, disconnect or 30-second expiry.
+See [receipt admission and release](PROTOCOL.md#snapshot-release-and-receipt-admission).
 
 VERIFY also grants a read-only maintenance lease, bounded by both monotonic time
 and the signed UTC expiry (maximum 60 seconds), and the exact lifecycle hash.
-`admin_diagnostics_begin` and `admin_diagnostics_read` require that lease, even if
+`admin_diagnostics_begin`, `admin_diagnostics_read` and `admin_diagnostics_release` require that lease, even if
 the device is disabled. Their strict fields mirror existing bounded snapshot
 begin/read fields. Maintenance is never READY and does not illuminate its LED.
 Authority/policy changes, disconnect, session replacement and expiry revoke access.

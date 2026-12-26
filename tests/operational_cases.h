@@ -25,8 +25,8 @@ static void operational_cases(void){
 #ifndef CONFIG_KEYVALET_RECOVERY_ONLY
     uint8_t bind[112];common(bind,112);bind[40]=1;
     keyvalet_admin_put(bind+56,journal.produced_sequence,8);keyvalet_admin_put(bind+64,0,8);
-    CHECK(!mbedtls_sha256(disk->flash,8192,bind+80,0));cJSON *r=operate(KV_ADMIN_BIND,bind,112,0);code(r,"APPLIED");cJSON_Delete(r);
-    uint8_t enable[41];common(enable,41);enable[40]=1;r=operate(KV_ADMIN_ENABLED,enable,41,0);code(r,"APPLIED");cJSON_Delete(r);
+    CHECK(!mbedtls_sha256(disk->flash,8192,bind+80,0));cJSON *r=operate(KV_ADMIN_BIND,bind,112,0);code(r,"APPLIED");finish_result(r,10);
+    uint8_t enable[41];common(enable,41);enable[40]=1;r=operate(KV_ADMIN_ENABLED,enable,41,0);code(r,"APPLIED");finish_result(r,10);
 #endif
     ++utc;micros+=1000000; /* Existing replay store admits at most one accept/UTC second. */
     uint32_t reference=0;
@@ -75,7 +75,7 @@ static void operational_cases(void){
     if(operational_case && operational_case<=10){
         if(operational_case==1)fail_journal=true;
         if(operational_case==2){micros+=61000000;utc+=61;}
-        if(operational_case==3){uint8_t off[41];common(off,41);off[40]=0;r=operate(KV_ADMIN_ENABLED,off,41,0);code(r,"APPLIED");cJSON_Delete(r);}
+        if(operational_case==3){uint8_t off[41];common(off,41);off[40]=0;r=operate(KV_ADMIN_ENABLED,off,41,0);code(r,"APPLIED");finish_result(r,10);}
         if(operational_case==4)CHECK(keyvalet_lock_maintenance_begin()==ESP_OK);
         if(operational_case==5){p.expires_at=utc;a.expires_at=utc;CHECK(keyvalet_unlock_v4_canonical(text,sizeof(text),&p)>0);sign(0,text,signature);}
         if(operational_case==6)fail_pulse_timer=true;
@@ -146,7 +146,7 @@ static void operational_cases(void){
     if(operational_case==11){
         CHECK(keyvalet_readiness_service_connect(10,"https://staff.example.com"));
         uint8_t off[41];common(off,41);off[40]=0;
-        r=operate(KV_ADMIN_ENABLED,off,41,0);code(r,"APPLIED");cJSON_Delete(r);
+        r=operate(KV_ADMIN_ENABLED,off,41,0);code(r,"APPLIED");finish_result(r,10);
         CHECK(!s_operation_guard[1].reserved&&!s_operation_guard[1].operation_ref);
         paired_sensor_state(1,true,false,now_ms());
         CHECK(s_status.sensor_unexpected_open[1]&&s_status.sensor_alarm_active[1]);

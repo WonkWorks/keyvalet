@@ -12,7 +12,7 @@ static void maintenance_boot_health(void){
     if(unhealthy)current_health(false);
     CHECK(ota_state==(boot_health_case==2?ESP_OTA_IMG_PENDING_VERIFY:ESP_OTA_IMG_VALID));
     uint8_t p[156],manifest[384];common(p,40);
-    cJSON *r=operate(KV_ADMIN_VERIFY,p,40,0);code(r,"VERIFIED");verify_receipt(r);cJSON_Delete(r);
+    cJSON *r=operate(KV_ADMIN_VERIFY,p,40,0);code(r,"VERIFIED");verify_receipt(r);finish_result(r,10);
     r=send(10,"{\"type\":\"admin_maintenance_status\",\"protocol_version\":1,\"request_id\":\"11111111111111111111111111111111\",\"kind\":\"firmware\",\"verification_nonce\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"operation_id\":\"22222222222222222222222222222222\"}");
     maintenance_evidence(r,1);uint8_t raw[1024];size_t n;const char *encoded=str(r,"snapshot_base64");
     CHECK(!mbedtls_base64_decode(raw,sizeof(raw),&n,(const uint8_t*)encoded,strlen(encoded)));
@@ -47,7 +47,7 @@ static void maintenance_boot_health(void){
 #else
         r=operate(KV_ADMIN_FW_RECOVERY,p,156,0);
 #endif
-        code(r,unhealthy?"STATE_CONFLICT":"APPLIED");cJSON_Delete(r);
+        code(r,unhealthy?"STATE_CONFLICT":"APPLIED");finish_result(r,10);
         if(unhealthy)CHECK(!ota_begin_calls&&!boot_selections&&!ota_open);
         else {
             keyvalet_lifecycle_t lc;CHECK(keyvalet_security_lifecycle_get(&lc)&&!lc.enabled);
@@ -65,7 +65,7 @@ static void maintenance_health_loss(void){
 #ifdef CONFIG_KEYVALET_RECOVERY_ONLY
     initialize();maintenance_verify();uint8_t image[1024],manifest[384],p[156];memcpy(image,disk->apps[0],sizeof(image));
     maintenance_manifest(manifest,false,image);cJSON *r=maintenance_submit_manifest(manifest);code(r,"MANIFEST_INSPECTED_NOT_AUTHORIZED");cJSON_Delete(r);
-    maintenance_payload(p,manifest);r=operate(KV_ADMIN_FW_STAGE,p,156,0);code(r,"APPLIED");cJSON_Delete(r);
+    maintenance_payload(p,manifest);r=operate(KV_ADMIN_FW_STAGE,p,156,0);code(r,"APPLIED");finish_result(r,10);
     CHECK(ota_begin_calls==1&&ota_open);
     if(boot_health_case){
         r=maintenance_chunk_at(image,512,0,10);code(r,"CHUNK_ACCEPTED");cJSON_Delete(r);

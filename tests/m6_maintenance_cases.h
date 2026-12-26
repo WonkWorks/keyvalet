@@ -5,12 +5,12 @@ static unsigned maintenance_failure;
 static void maintenance_ready(void){
 #ifndef CONFIG_KEYVALET_RECOVERY_ONLY
     uint8_t p[112];keyvalet_settings_t settings;CHECK(keyvalet_settings_get(&settings)==ESP_OK);settings.channels_approved=true;
-    common(p,88);CHECK(keyvalet_settings_v5_encode(&settings,p+40));cJSON *r=operate(KV_ADMIN_CONFIG,p,88,0);code(r,"APPLIED");cJSON_Delete(r);
-    keyvalet_journal_stats_t journal;CHECK(keyvalet_journal_get_stats(&journal)==ESP_OK);common(p,112);p[40]=1;keyvalet_admin_put(p+56,journal.produced_sequence,8);mbedtls_sha256(disk->flash,8192,p+80,0);r=operate(KV_ADMIN_BIND,p,112,0);code(r,"APPLIED");cJSON_Delete(r);
-    common(p,41);p[40]=1;r=operate(KV_ADMIN_ENABLED,p,41,0);code(r,"APPLIED");cJSON_Delete(r);operational_ready();
+    common(p,88);CHECK(keyvalet_settings_v5_encode(&settings,p+40));cJSON *r=operate(KV_ADMIN_CONFIG,p,88,0);code(r,"APPLIED");finish_result(r,10);
+    keyvalet_journal_stats_t journal;CHECK(keyvalet_journal_get_stats(&journal)==ESP_OK);common(p,112);p[40]=1;keyvalet_admin_put(p+56,journal.produced_sequence,8);mbedtls_sha256(disk->flash,8192,p+80,0);r=operate(KV_ADMIN_BIND,p,112,0);code(r,"APPLIED");finish_result(r,10);
+    common(p,41);p[40]=1;r=operate(KV_ADMIN_ENABLED,p,41,0);code(r,"APPLIED");finish_result(r,10);operational_ready();
 #endif
 }
-static void maintenance_verify(void){uint8_t p[40];common(p,40);cJSON *r=operate(KV_ADMIN_VERIFY,p,40,0);code(r,"VERIFIED");cJSON_Delete(r);}
+static void maintenance_verify(void){uint8_t p[40];common(p,40);cJSON *r=operate(KV_ADMIN_VERIFY,p,40,0);code(r,"VERIFIED");finish_result(r,10);}
 static void maintenance_manifest(uint8_t raw[384],bool target_recovery,const uint8_t *bytes){
     memset(raw,0,384);memcpy(raw,"KVM6OTA1",8);keyvalet_admin_put(raw+8,1,2);keyvalet_admin_put(raw+10,384,2);raw[12]=target_recovery?2:1;memcpy(raw+13,(uint8_t[]){2,5,1,2,1,1,6},7);keyvalet_admin_put(raw+20,13,2);keyvalet_admin_put(raw+24,1024,4);
     strcpy((char*)raw+28,"keyvalet-v0.6.0-offline-test");strcpy((char*)raw+92,target_recovery?"0.6.0-m6-recovery":"0.6.0-m6-normal");strcpy((char*)raw+124,"v5.5.5");strcpy((char*)raw+156,"keyvalet-v0.4.2");mbedtls_sha256(bytes,1024,raw+188,0);
@@ -44,39 +44,39 @@ static void maintenance_firmware(void){
     r=maintenance_chunk_at(next,512,0,10);code(r,"TRANSFER_NOT_AUTHORIZED");cJSON_Delete(r);
     maintenance_payload(p,manifest);mbedtls_sha256(disk->apps[1],1024,preserved,0);
 #ifndef CONFIG_KEYVALET_RECOVERY_ONLY
-    r=operate(KV_ADMIN_FW_STAGE,p,156,0);code(r,"STATE_CONFLICT");cJSON_Delete(r);CHECK(!ota_begin_calls);
+    r=operate(KV_ADMIN_FW_STAGE,p,156,0);code(r,"STATE_CONFLICT");finish_result(r,10);CHECK(!ota_begin_calls);
     maintenance_verify();maintenance_manifest(manifest,true,disk->apps[1]);r=maintenance_submit_manifest(manifest);code(r,"MANIFEST_INSPECTED_NOT_AUTHORIZED");cJSON_Delete(r);maintenance_payload(p,manifest);
     r=operate(KV_ADMIN_FW_RECOVERY,p,156,1);code(r,"INVALID_SIGNATURE");cJSON_Delete(r);CHECK(!boot_selections);
-    disk->apps[1][128+25]=1;maintenance_payload(p,manifest);r=operate(KV_ADMIN_FW_RECOVERY,p,156,0);code(r,"STATE_CONFLICT");cJSON_Delete(r);CHECK(!boot_selections);disk->apps[1][128+25]=3;maintenance_payload(p,manifest);
-    disk->apps[1][128]^=1;r=operate(KV_ADMIN_FW_RECOVERY,p,156,0);code(r,"STATE_CONFLICT");cJSON_Delete(r);disk->apps[1][128]^=1;CHECK(!boot_selections&&!ota_begin_calls);
-    r=operate(KV_ADMIN_FW_RECOVERY,p,156,0);code(r,"APPLIED");maintenance_admin_receipt(r,1);cJSON_Delete(r);CHECK(disk->boot==1&&disk->running==0&&boot_selections==1&&!ota_begin_calls);uint8_t record_digest[32];maintenance_record_digest(record_digest);CHECK(memcmp(record_digest,(uint8_t[32]){0},32));
+    disk->apps[1][128+25]=1;maintenance_payload(p,manifest);r=operate(KV_ADMIN_FW_RECOVERY,p,156,0);code(r,"STATE_CONFLICT");finish_result(r,10);CHECK(!boot_selections);disk->apps[1][128+25]=3;maintenance_payload(p,manifest);
+    disk->apps[1][128]^=1;r=operate(KV_ADMIN_FW_RECOVERY,p,156,0);code(r,"STATE_CONFLICT");finish_result(r,10);disk->apps[1][128]^=1;CHECK(!boot_selections&&!ota_begin_calls);
+    r=operate(KV_ADMIN_FW_RECOVERY,p,156,0);code(r,"APPLIED");maintenance_admin_receipt(r,1);finish_result(r,10);CHECK(disk->boot==1&&disk->running==0&&boot_selections==1&&!ota_begin_calls);uint8_t record_digest[32];maintenance_record_digest(record_digest);CHECK(memcmp(record_digest,(uint8_t[32]){0},32));
     mbedtls_sha256(disk->apps[1],1024,after,0);CHECK(!memcmp(preserved,after,32));micros+=2000000;keyvalet_maintenance_tick();CHECK(restarts==1);
 #else
     uint8_t journal[8192],trust[512];memcpy(journal,disk->flash,8192);memcpy(trust,find("keyvalet","trust_v1",false)->bytes,512);
     p[56]^=1;r=operate(KV_ADMIN_FW_STAGE,p,156,0);code(r,"INVALID_TARGET");cJSON_Delete(r);p[56]^=1;
-    r=operate(KV_ADMIN_FW_STAGE,p,156,0);code(r,"APPLIED");maintenance_admin_receipt(r,1);cJSON_Delete(r);CHECK(ota_begin_calls==1&&disk->boot==disk->running&&!keyvalet_maintenance_operational_safe());
+    r=operate(KV_ADMIN_FW_STAGE,p,156,0);code(r,"APPLIED");maintenance_admin_receipt(r,1);finish_result(r,10);CHECK(ota_begin_calls==1&&disk->boot==disk->running&&!keyvalet_maintenance_operational_safe());
     r=send(10,last_proof);code(r,"CHALLENGE_USED");cJSON_Delete(r);CHECK(ota_begin_calls==1);
     r=maintenance_chunk_at(next,512,0,11);code(r,"TRANSFER_NOT_AUTHORIZED");cJSON_Delete(r);
     r=maintenance_chunk_at(next,512,0,10);code(r,"CHUNK_ACCEPTED");cJSON_Delete(r);r=maintenance_chunk_at(next,512,0,10);code(r,"CHUNK_ACCEPTED");cJSON_Delete(r);CHECK(ota_offset==512);
     r=maintenance_chunk_at(next,512,1,10);code(r,"OFFSET_REJECTED");cJSON_Delete(r);
     keyvalet_admin_service_disconnect(10);keyvalet_readiness_service_disconnect(10);CHECK(keyvalet_readiness_service_connect(10,"https://staff.example.com"));r=maintenance_chunk_at(next+512,512,512,10);code(r,"TRANSFER_NOT_AUTHORIZED");cJSON_Delete(r);
-    r=operate(KV_ADMIN_FW_STAGE,p,156,0);code(r,"APPLIED");cJSON_Delete(r);CHECK(ota_begin_calls==1&&ota_offset==512);r=maintenance_chunk_at(next+512,512,512,10);code(r,"CHUNK_ACCEPTED");cJSON_Delete(r);
+    r=operate(KV_ADMIN_FW_STAGE,p,156,0);code(r,"APPLIED");finish_result(r,10);CHECK(ota_begin_calls==1&&ota_offset==512);r=maintenance_chunk_at(next+512,512,512,10);code(r,"CHUNK_ACCEPTED");cJSON_Delete(r);
     r=maintenance_finish();maintenance_evidence(r,1);cJSON_Delete(r);CHECK(!ota_open&&disk->boot==disk->running&&keyvalet_maintenance_operational_safe());CHECK(!memcmp(disk->apps[0],next,1024)&&!memcmp(journal,disk->flash,8192)&&!memcmp(trust,find("keyvalet","trust_v1",false)->bytes,512));
     mbedtls_sha256(disk->apps[1],1024,after,0);CHECK(!memcmp(preserved,after,32));
-    uint8_t activation[88];common(activation,88);memset(activation+40,0x77,16);maintenance_record_digest(activation+56);activation[56]^=1;r=operate(KV_ADMIN_FW_ACTIVATE,activation,88,0);code(r,"STATE_CONFLICT");cJSON_Delete(r);activation[56]^=1;
-    disk->apps[0][700]^=1;r=operate(KV_ADMIN_FW_ACTIVATE,activation,88,0);code(r,"STATE_CONFLICT");cJSON_Delete(r);CHECK(!boot_selections);disk->apps[0][700]^=1;
-    r=operate(KV_ADMIN_FW_ACTIVATE,activation,88,0);code(r,"APPLIED");maintenance_admin_receipt(r,1);cJSON_Delete(r);CHECK(disk->boot==0&&disk->running==1&&boot_selections==1);micros+=2000000;keyvalet_maintenance_tick();CHECK(restarts==1);
+    uint8_t activation[88];common(activation,88);memset(activation+40,0x77,16);maintenance_record_digest(activation+56);activation[56]^=1;r=operate(KV_ADMIN_FW_ACTIVATE,activation,88,0);code(r,"STATE_CONFLICT");finish_result(r,10);activation[56]^=1;
+    disk->apps[0][700]^=1;r=operate(KV_ADMIN_FW_ACTIVATE,activation,88,0);code(r,"STATE_CONFLICT");finish_result(r,10);CHECK(!boot_selections);disk->apps[0][700]^=1;
+    r=operate(KV_ADMIN_FW_ACTIVATE,activation,88,0);code(r,"APPLIED");maintenance_admin_receipt(r,1);finish_result(r,10);CHECK(disk->boot==0&&disk->running==1&&boot_selections==1);micros+=2000000;keyvalet_maintenance_tick();CHECK(restarts==1);
 #endif
     CHECK(!gpio[10]&&!gpio[3]&&!keyvalet_status_led_is_on());printf("M6 recovery-first OTA: %u assertions passed\n",checks);
 }
 static void maintenance_tls(void){
     initialize();maintenance_ready();maintenance_verify();uint8_t p[156];common(p,124);memset(p+40,0x77,16);keyvalet_admin_put(p+56,1,4);mbedtls_sha256((uint8_t*)disk->tls_model.hostname,strlen(disk->tls_model.hostname),p+60,0);memcpy(p+92,disk->tls_model.spki_sha256,32);
-    cJSON *r=operate(KV_ADMIN_TLS_PREPARE,p,124,0);code(r,"APPLIED");maintenance_admin_receipt(r,2);cJSON_Delete(r);CHECK(disk->tls_model.generation==1&&disk->tls_model.candidate_generation==2&&keyvalet_readiness_service_count()==0&&!keyvalet_status_led_is_on());
+    cJSON *r=operate(KV_ADMIN_TLS_PREPARE,p,124,0);code(r,"APPLIED");maintenance_admin_receipt(r,2);finish_result(r,10);CHECK(disk->tls_model.generation==1&&disk->tls_model.candidate_generation==2&&keyvalet_readiness_service_count()==0&&!keyvalet_status_led_is_on());
     maintenance_verify();r=send(10,"{\"type\":\"admin_tls_csr\",\"protocol_version\":1,\"request_id\":\"11111111111111111111111111111111\",\"candidate_generation\":\"2\",\"offset\":0,\"length\":64}");CHECK(!strcmp(str(r,"type"),"admin_tls_csr_chunk"));cJSON_Delete(r);
     const char certificate[]="HOST PLATFORM CERTIFICATE MODEL; actual chain/key validation is in tls_identity_test";size_t length=strlen(certificate);common(p,132);memset(p+40,0x77,16);keyvalet_admin_put(p+56,1,4);keyvalet_admin_put(p+60,2,4);keyvalet_admin_put(p+64,length,4);mbedtls_sha256((uint8_t*)certificate,length,p+68,0);mbedtls_sha256((uint8_t*)disk->tls_model.hostname,strlen(disk->tls_model.hostname),p+100,0);
-    r=operate(KV_ADMIN_TLS_INSTALL,p,132,0);code(r,"APPLIED");cJSON_Delete(r);r=maintenance_chunk_at((uint8_t*)certificate,length,0,10);code(r,"CHUNK_ACCEPTED");cJSON_Delete(r);r=maintenance_finish();maintenance_evidence(r,2);cJSON_Delete(r);CHECK(disk->tls_model.generation==1&&disk->tls_model.candidate_has_chain);
+    r=operate(KV_ADMIN_TLS_INSTALL,p,132,0);code(r,"APPLIED");finish_result(r,10);r=maintenance_chunk_at((uint8_t*)certificate,length,0,10);code(r,"CHUNK_ACCEPTED");cJSON_Delete(r);r=maintenance_finish();maintenance_evidence(r,2);cJSON_Delete(r);CHECK(disk->tls_model.generation==1&&disk->tls_model.candidate_has_chain);
     common(p,128);memset(p+40,0x77,16);keyvalet_admin_put(p+56,1,4);keyvalet_admin_put(p+60,2,4);memcpy(p+64,disk->tls_model.candidate_leaf_sha256,32);memcpy(p+96,disk->tls_model.candidate_chain_sha256,32);
-    r=operate(KV_ADMIN_TLS_ACTIVATE,p,128,0);code(r,"ACTIVATION_PENDING");maintenance_admin_receipt(r,2);cJSON_Delete(r);CHECK(keyvalet_maintenance_pending()&&disk->tls_model.generation==1&&!keyvalet_maintenance_operational_safe()&&!keyvalet_status_led_is_on());
+    r=operate(KV_ADMIN_TLS_ACTIVATE,p,128,0);code(r,"ACTIVATION_PENDING");maintenance_admin_receipt(r,2);finish_result(r,10);CHECK(keyvalet_maintenance_pending()&&disk->tls_model.generation==1&&!keyvalet_maintenance_operational_safe()&&!keyvalet_status_led_is_on());
     CHECK(keyvalet_maintenance_tls_handoff()==ESP_OK&&disk->tls_model.generation==2);
     if(maintenance_failure){CHECK(keyvalet_maintenance_tls_restore()==ESP_OK&&disk->tls_model.generation==1);}
     keyvalet_lock_maintenance_end();keyvalet_maintenance_tls_done(!maintenance_failure);keyvalet_admin_service_connected();CHECK(!keyvalet_maintenance_pending()&&keyvalet_admin_store_latest()->outcome==(maintenance_failure?KV_ADMIN_NOT_APPLIED_RECOVERED:KV_ADMIN_APPLIED_RECOVERED));
@@ -89,7 +89,7 @@ static void maintenance_transfer_failure(void){
     if(maintenance_failure==9)image[8]=2; /* Wrong actual application descriptor. */
     if(maintenance_failure==10)image[128+9]=0; /* Approved file but inhibited Normal declaration. */
     if(maintenance_failure==11)image[128+25]=2; /* Old reader cannot support the operational pair. */
-    maintenance_manifest(manifest,false,image);cJSON *r=maintenance_submit_manifest(manifest);code(r,"MANIFEST_INSPECTED_NOT_AUTHORIZED");cJSON_Delete(r);maintenance_payload(p,manifest);r=operate(KV_ADMIN_FW_STAGE,p,156,0);code(r,"APPLIED");cJSON_Delete(r);
+    maintenance_manifest(manifest,false,image);cJSON *r=maintenance_submit_manifest(manifest);code(r,"MANIFEST_INSPECTED_NOT_AUTHORIZED");cJSON_Delete(r);maintenance_payload(p,manifest);r=operate(KV_ADMIN_FW_STAGE,p,156,0);code(r,"APPLIED");finish_result(r,10);
     if(maintenance_failure==0)image[600]^=1;
     if(maintenance_failure==1)ota_fail_write=true;
     if(maintenance_failure==2)ota_fail_end=true;
@@ -115,9 +115,9 @@ static void maintenance_storage_reboot(void){
 }
 static void maintenance_selection_uncertain(void){
 #ifndef CONFIG_KEYVALET_RECOVERY_ONLY
-    initialize();maintenance_verify();uint8_t manifest[384],p[156];maintenance_manifest(manifest,true,disk->apps[1]);cJSON *r=maintenance_submit_manifest(manifest);code(r,"MANIFEST_INSPECTED_NOT_AUTHORIZED");cJSON_Delete(r);maintenance_payload(p,manifest);selection_error_after=true;r=operate(KV_ADMIN_FW_RECOVERY,p,156,0);code(r,"PERSISTENCE_UNCERTAIN");cJSON_Delete(r);CHECK(disk->boot==1&&boot_selections==1&&!restarts);
+    initialize();maintenance_verify();uint8_t manifest[384],p[156];maintenance_manifest(manifest,true,disk->apps[1]);cJSON *r=maintenance_submit_manifest(manifest);code(r,"MANIFEST_INSPECTED_NOT_AUTHORIZED");cJSON_Delete(r);maintenance_payload(p,manifest);selection_error_after=true;r=operate(KV_ADMIN_FW_RECOVERY,p,156,0);code(r,"PERSISTENCE_UNCERTAIN");finish_result(r,10);CHECK(disk->boot==1&&boot_selections==1&&!restarts);
     micros+=3000000;keyvalet_maintenance_tick();CHECK(!restarts);keyvalet_admin_service_connected();CHECK(keyvalet_admin_store_latest()->outcome==KV_ADMIN_APPLIED_RECOVERED);selection_error_after=false;
-    r=operate(KV_ADMIN_FW_RECOVERY,p,156,0);code(r,"APPLIED");cJSON_Delete(r);CHECK(boot_selections==1);micros+=2000000;keyvalet_maintenance_tick();CHECK(restarts==1);
+    r=operate(KV_ADMIN_FW_RECOVERY,p,156,0);code(r,"APPLIED");finish_result(r,10);CHECK(boot_selections==1);micros+=2000000;keyvalet_maintenance_tick();CHECK(restarts==1);
     printf("M6 uncertain selection/reconciliation: %u assertions passed\n",checks);
 #endif
 }
@@ -138,20 +138,20 @@ static void maintenance_auth_matrix(void){
 static void maintenance_completed_stage(void){
 #ifdef CONFIG_KEYVALET_RECOVERY_ONLY
     initialize();maintenance_verify();uint8_t manifest[384],p[156];maintenance_manifest(manifest,false,disk->apps[0]);cJSON *r=maintenance_submit_manifest(manifest);code(r,"MANIFEST_INSPECTED_NOT_AUTHORIZED");cJSON_Delete(r);maintenance_payload(p,manifest);uint8_t approved[1024];memcpy(approved,disk->apps[0],1024);
-    r=operate(KV_ADMIN_FW_STAGE,p,156,0);code(r,"APPLIED");cJSON_Delete(r);r=maintenance_chunk_at(approved,512,0,10);code(r,"CHUNK_ACCEPTED");cJSON_Delete(r);r=maintenance_chunk_at(approved+512,512,512,10);code(r,"CHUNK_ACCEPTED");cJSON_Delete(r);r=maintenance_finish();code(r,"STATE_EVIDENCE");cJSON_Delete(r);CHECK(!boot_selections); /* Lose acknowledgment, then reboot. */
+    r=operate(KV_ADMIN_FW_STAGE,p,156,0);code(r,"APPLIED");finish_result(r,10);r=maintenance_chunk_at(approved,512,0,10);code(r,"CHUNK_ACCEPTED");cJSON_Delete(r);r=maintenance_chunk_at(approved+512,512,512,10);code(r,"CHUNK_ACCEPTED");cJSON_Delete(r);r=maintenance_finish();code(r,"STATE_EVIDENCE");cJSON_Delete(r);CHECK(!boot_selections); /* Lose acknowledgment, then reboot. */
 #endif
 }
 static void maintenance_completed_stage_reboot(void){
 #ifdef CONFIG_KEYVALET_RECOVERY_ONLY
     counter=100;utc+=20;initialize();CHECK(!ota_open&&!ota_begin_calls&&!boot_selections&&disk->boot==disk->running);cell_t *record=find("kv_maintenance","fw_v1",false);CHECK(record&&record->bytes[6]==2);
     maintenance_verify();cJSON *r=send(10,"{\"type\":\"admin_maintenance_status\",\"protocol_version\":1,\"request_id\":\"11111111111111111111111111111111\",\"kind\":\"firmware\",\"verification_nonce\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"operation_id\":\"11111111111111111111111111111111\"}");maintenance_evidence(r,1);cJSON_Delete(r);CHECK(!boot_selections);
-    uint8_t p[88];common(p,88);memset(p+40,0x77,16);maintenance_record_digest(p+56);r=operate(KV_ADMIN_FW_ACTIVATE,p,88,0);code(r,"APPLIED");cJSON_Delete(r);CHECK(boot_selections==1&&!ota_begin_calls&&disk->boot==0);printf("M6 staged reboot/lost acknowledgment: %u assertions passed\n",checks);
+    uint8_t p[88];common(p,88);memset(p+40,0x77,16);maintenance_record_digest(p+56);r=operate(KV_ADMIN_FW_ACTIVATE,p,88,0);code(r,"APPLIED");finish_result(r,10);CHECK(boot_selections==1&&!ota_begin_calls&&disk->boot==0);printf("M6 staged reboot/lost acknowledgment: %u assertions passed\n",checks);
 #endif
 }
 static void maintenance_partial_stage(void){
 #ifdef CONFIG_KEYVALET_RECOVERY_ONLY
     initialize();maintenance_verify();uint8_t manifest[384],p[156],image[1024];memcpy(image,disk->apps[0],1024);maintenance_manifest(manifest,false,image);cJSON *r=maintenance_submit_manifest(manifest);code(r,"MANIFEST_INSPECTED_NOT_AUTHORIZED");cJSON_Delete(r);maintenance_payload(p,manifest);
-    r=operate(KV_ADMIN_FW_STAGE,p,156,0);code(r,"APPLIED");cJSON_Delete(r);r=maintenance_chunk_at(image,512,0,10);code(r,"CHUNK_ACCEPTED");cJSON_Delete(r);CHECK(ota_offset==512&&!boot_selections);
+    r=operate(KV_ADMIN_FW_STAGE,p,156,0);code(r,"APPLIED");finish_result(r,10);r=maintenance_chunk_at(image,512,0,10);code(r,"CHUNK_ACCEPTED");cJSON_Delete(r);CHECK(ota_offset==512&&!boot_selections);
 #endif
 }
 static void maintenance_partial_stage_reboot(void){
@@ -159,6 +159,6 @@ static void maintenance_partial_stage_reboot(void){
     counter=100;utc+=20;initialize();CHECK(!ota_open&&!ota_begin_calls&&!boot_selections);cell_t *record=find("kv_maintenance","fw_v1",false);CHECK(record&&record->bytes[6]==1);
     uint8_t image[1024]={0},manifest[384],p[156];image[0]=0xe9;keyvalet_admin_put(image+4,1024,4);image[8]=1;keyvalet_capability_for_variant(false,image+128);maintenance_manifest(manifest,false,image);
     cJSON *r=maintenance_chunk_at(image,512,0,10);code(r,"TRANSFER_NOT_AUTHORIZED");cJSON_Delete(r);maintenance_verify();r=maintenance_submit_manifest(manifest);code(r,"MANIFEST_INSPECTED_NOT_AUTHORIZED");cJSON_Delete(r);maintenance_payload(p,manifest);
-    r=operate(KV_ADMIN_FW_STAGE,p,156,0);code(r,"APPLIED");cJSON_Delete(r);CHECK(ota_begin_calls==1&&ota_offset==0);r=maintenance_chunk_at(image,512,0,10);code(r,"CHUNK_ACCEPTED");cJSON_Delete(r);r=maintenance_chunk_at(image+512,512,512,10);code(r,"CHUNK_ACCEPTED");cJSON_Delete(r);r=maintenance_finish();maintenance_evidence(r,1);cJSON_Delete(r);CHECK(!boot_selections&&disk->boot==disk->running);printf("M6 partial-transfer reboot/authorized clean restart: %u assertions passed\n",checks);
+    r=operate(KV_ADMIN_FW_STAGE,p,156,0);code(r,"APPLIED");finish_result(r,10);CHECK(ota_begin_calls==1&&ota_offset==0);r=maintenance_chunk_at(image,512,0,10);code(r,"CHUNK_ACCEPTED");cJSON_Delete(r);r=maintenance_chunk_at(image+512,512,512,10);code(r,"CHUNK_ACCEPTED");cJSON_Delete(r);r=maintenance_finish();maintenance_evidence(r,1);cJSON_Delete(r);CHECK(!boot_selections&&disk->boot==disk->running);printf("M6 partial-transfer reboot/authorized clean restart: %u assertions passed\n",checks);
 #endif
 }

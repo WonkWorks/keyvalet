@@ -87,9 +87,9 @@ bool keyvalet_readiness_service_boot(char boot[33]){
     if(ready)strcpy(boot,s_state.boot_id);
     xSemaphoreGive(s_lock);return ready;
 }
-void keyvalet_readiness_maintenance_release(const char *session){
+void keyvalet_readiness_maintenance_cleanup(const char *session){
     if(!s_lock||!session)return;
-    xSemaphoreTake(s_lock,portMAX_DELAY);keyvalet_diagnostic_release(&s_snapshots,session);xSemaphoreGive(s_lock);
+    xSemaphoreTake(s_lock,portMAX_DELAY);keyvalet_diagnostic_cleanup(&s_snapshots,session,KEYVALET_MAINTENANCE_OWNER);xSemaphoreGive(s_lock);
 }
 bool keyvalet_readiness_service_binding(int fd,char boot[33],char session[33]){
     if(!s_lock||!boot||!session)return false;
@@ -127,9 +127,9 @@ static size_t refresh(keyvalet_ready_environment_t *e)
     environment(e);size_t count=keyvalet_readiness_count(&s_state,e);
     if(count!=s_reported_ready){s_reported_ready=count;keyvalet_journal_state(KEYVALET_EVENT_READINESS_STATE,(uint32_t)count,0);}
     if(previous_valid!=s_state.generation_valid||memcmp(previous_generation,s_state.generation,32))
-        keyvalet_diagnostic_release(&s_snapshots,NULL);
+        keyvalet_diagnostic_cleanup(&s_snapshots,NULL,0);
     else for(unsigned i=0;i<KEYVALET_READY_CLIENTS;i++)if(previously_ready[i]&&!s_state.clients[i].ready)
-        keyvalet_diagnostic_release(&s_snapshots,s_state.clients[i].session_id);
+        keyvalet_diagnostic_cleanup(&s_snapshots,s_state.clients[i].session_id,KEYVALET_READY_OWNER);
     return count;
 }
 esp_err_t keyvalet_readiness_service_init(void)
@@ -143,13 +143,13 @@ void keyvalet_readiness_service_network(bool connected)
     xSemaphoreTake(s_lock,portMAX_DELAY);s_connected=connected;
     /* First Wi-Fi connection guarantees the ESP32-C6 RF entropy source is on. */
     if(connected&&!s_state.random)keyvalet_readiness_init(&s_state,esp_fill_random);
-    if(!connected){keyvalet_readiness_revoke(&s_state);keyvalet_diagnostic_release(&s_snapshots,NULL);}
+    if(!connected){keyvalet_readiness_revoke(&s_state);keyvalet_diagnostic_cleanup(&s_snapshots,NULL,0);}
     xSemaphoreGive(s_lock);
 }
 void keyvalet_readiness_service_revoke(void)
 {
     if(!s_lock)return;
-    xSemaphoreTake(s_lock,portMAX_DELAY);keyvalet_readiness_revoke(&s_state);keyvalet_diagnostic_release(&s_snapshots,NULL);xSemaphoreGive(s_lock);
+    xSemaphoreTake(s_lock,portMAX_DELAY);keyvalet_readiness_revoke(&s_state);keyvalet_diagnostic_cleanup(&s_snapshots,NULL,0);xSemaphoreGive(s_lock);
 }
 bool keyvalet_readiness_service_connect(int fd,const char *origin)
 {
@@ -161,7 +161,7 @@ void keyvalet_readiness_service_disconnect(int fd)
 {
     if(!s_lock)return;
     xSemaphoreTake(s_lock,portMAX_DELAY);keyvalet_ready_client_t *c=keyvalet_readiness_client(&s_state,fd);
-    if(c)keyvalet_diagnostic_release(&s_snapshots,c->session_id);
+    if(c)keyvalet_diagnostic_cleanup(&s_snapshots,c->session_id,0);
     keyvalet_readiness_disconnect(&s_state,fd);xSemaphoreGive(s_lock);
 }
 size_t keyvalet_readiness_service_count(void)
@@ -183,7 +183,7 @@ int keyvalet_readiness_service_identity(int fd,const char *type,char *out,size_t
 {
     if(!s_lock)return -1;
     xSemaphoreTake(s_lock,portMAX_DELAY);keyvalet_ready_client_t *c=keyvalet_readiness_client(&s_state,fd);
-    int n=snprintf(out,capacity,"{\"type\":\"%s\",\"protocol_version\":1,\"device_uid\":\"%s\",\"firmware\":\"%s\",\"boot_id\":\"%s\",\"session_id\":\"%s\",\"connection_state\":\"CONNECTED_UNVERIFIED\",\"capabilities\":{\"readiness_v1\":true,\"diagnostics_v1\":true,\"maintenance_diagnostics\":true,\"admin_v1\":true,\"unlock_v4\":" KEYVALET_ACTUATION_CAPABLE_JSON ",\"actuation_capable\":" KEYVALET_ACTUATION_CAPABLE_JSON "}}",
+    int n=snprintf(out,capacity,"{\"type\":\"%s\",\"protocol_version\":1,\"device_uid\":\"%s\",\"firmware\":\"%s\",\"boot_id\":\"%s\",\"session_id\":\"%s\",\"connection_state\":\"CONNECTED_UNVERIFIED\",\"capabilities\":{\"readiness_v1\":true,\"diagnostics_v1\":true,\"snapshot_release_v1\":true,\"maintenance_diagnostics\":true,\"admin_v1\":true,\"unlock_v4\":" KEYVALET_ACTUATION_CAPABLE_JSON ",\"actuation_capable\":" KEYVALET_ACTUATION_CAPABLE_JSON "}}",
         type,keyvalet_tls_device_uid(),esp_app_get_description()->version,s_state.boot_id,c?c->session_id:"");
     xSemaphoreGive(s_lock);return n;
 }
@@ -207,24 +207,31 @@ static int capture(const keyvalet_ready_environment_t *e,size_t ready_count)
     for(unsigned i=0;i<KEYVALET_READY_CLIENTS;i++)d.connected_clients+=s_state.clients[i].occupied;
     return keyvalet_device_diagnostics_json(&d,s_workspace,sizeof(s_workspace));
 }
-const char *keyvalet_readiness_maintenance_snapshot(const char *owner,const char *receipt,size_t length,keyvalet_snapshot_info_t *info){
+const char *keyvalet_readiness_maintenance_snapshot(const char *owner,keyvalet_snapshot_info_t *info){
     if(!s_lock||!info)return "UNAVAILABLE";
     xSemaphoreTake(s_lock,portMAX_DELAY);
     keyvalet_ready_environment_t e;size_t count=refresh(&e);
-    if(!receipt){int n=capture(&e,count);if(n<=0){xSemaphoreGive(s_lock);return "UNAVAILABLE";}receipt=s_workspace;length=(size_t)n;}
+    int length=capture(&e,count);
+    if(length<=0){xSemaphoreGive(s_lock);return "UNAVAILABLE";}
     keyvalet_diagnostic_snapshot_t *snapshot=NULL;
-    const char *code=keyvalet_diagnostic_create(&s_snapshots,owner,e.monotonic_us,receipt,length,esp_fill_random,&snapshot);
+    const char *code=keyvalet_diagnostic_create(&s_snapshots,owner,esp_timer_get_time(),s_workspace,(size_t)length,esp_fill_random,&snapshot);
     if(snapshot){strcpy(info->id,snapshot->id);strcpy(info->sha256,snapshot->sha256);info->length=snapshot->length;}
     xSemaphoreGive(s_lock);return code;
 }
 const char *keyvalet_readiness_maintenance_read(const char *owner,const char *id,size_t offset,size_t length,char hex[1025]){
     if(!s_lock||!hex)return "UNAVAILABLE";
     xSemaphoreTake(s_lock,portMAX_DELAY);
-    /* Do not refresh READY here: an owned, short-lived final result receipt
-     * must remain readable after the mutation that disabled/deauthorized it. */
     const char *bytes;const char *code=keyvalet_diagnostic_read(&s_snapshots,owner,esp_timer_get_time(),id,offset,length,&bytes);
     if(!strcmp(code,"OK")){const char *d="0123456789abcdef";for(size_t i=0;i<length;i++){uint8_t b=bytes[i];hex[i*2]=d[b>>4];hex[i*2+1]=d[b&15];}hex[length*2]=0;}
     xSemaphoreGive(s_lock);return code;
+}
+const char *keyvalet_readiness_maintenance_release(const char *owner,const char *id)
+{
+    if(!s_lock)return "UNAVAILABLE";
+    xSemaphoreTake(s_lock,portMAX_DELAY);
+    const char *code=keyvalet_diagnostic_release(&s_snapshots,owner,esp_timer_get_time(),id);
+    xSemaphoreGive(s_lock);
+    return code;
 }
 int keyvalet_readiness_service_handle(int fd,const char *json,size_t length,char *out,size_t capacity)
 {
@@ -232,9 +239,13 @@ int keyvalet_readiness_service_handle(int fd,const char *json,size_t length,char
     xSemaphoreTake(s_lock,portMAX_DELAY);keyvalet_ready_environment_t e;size_t ready_count=refresh(&e);
     cJSON *root=keyvalet_protocol_parse(json,length);const char *type=keyvalet_protocol_string(root,"type");
     if(!type||strncmp(type,"diagnostics_",12)){
+        keyvalet_ready_client_t *client=keyvalet_readiness_client(&s_state,fd);
+        char previous[33]="";
+        if(client&&client->ready)strcpy(previous,client->authorization_id);
         cJSON_Delete(root);int n=keyvalet_readiness_handle(&s_state,fd,&e,json,length,out,capacity);
         keyvalet_ready_environment_t after;refresh(&after);
-        keyvalet_ready_client_t *client=keyvalet_readiness_client(&s_state,fd);
+        if(client&&previous[0]&&strcmp(previous,client->authorization_id))
+            keyvalet_diagnostic_cleanup(&s_snapshots,client->session_id,KEYVALET_READY_OWNER);
         if(n>0&&(size_t)n<capacity&&strstr(out,"\"code\":\"READY\"")&&(!client||!client->ready))
             n=snprintf(out,capacity,"{\"type\":\"readiness_result\",\"protocol_version\":1,\"request_id\":\"%s\",\"session_id\":\"%s\",\"authorization_id\":\"\",\"accepted\":false,\"code\":\"POLICY_CHANGED\",\"expires_at\":0}",client?client->request_id:"",client?client->session_id:"");
         xSemaphoreGive(s_lock);return n;
@@ -245,7 +256,7 @@ int keyvalet_readiness_service_handle(int fd,const char *json,size_t length,char
     int64_t version;
     if(!c||!c->ready){code="NOT_AUTHORIZED";goto failure;}
     if(!id[0]||!keyvalet_protocol_number(root,"protocol_version",&version)||version!=1)goto failure;
-    char owner[66];snprintf(owner,sizeof(owner),"%s:%s",c->session_id,c->authorization_id);
+    char owner[66];snprintf(owner,sizeof(owner),"%s%c%s",c->session_id,KEYVALET_READY_OWNER,c->authorization_id);
     if(!strcmp(type,"diagnostics_begin")){
         const char *const fields[]={"type","protocol_version","request_id"};
         if(!keyvalet_protocol_fields(root,fields,3))goto failure;
@@ -258,6 +269,15 @@ int keyvalet_readiness_service_handle(int fd,const char *json,size_t length,char
         code=keyvalet_diagnostic_create(&s_snapshots,owner,after.monotonic_us,s_workspace,(size_t)length,esp_fill_random,&snapshot);
         if(strcmp(code,"OK"))goto failure;
         int n=snprintf(out,capacity,"{\"type\":\"diagnostics_snapshot\",\"protocol_version\":1,\"request_id\":\"%s\",\"snapshot_id\":\"%s\",\"sha256\":\"%s\",\"bytes\":%u,\"expires_in_s\":30,\"max_chunk_bytes\":512}",id,snapshot->id,snapshot->sha256,(unsigned)snapshot->length);
+        cJSON_Delete(root);xSemaphoreGive(s_lock);return n;
+    }
+    if(!strcmp(type,"diagnostics_release")){
+        const char *const fields[]={"type","protocol_version","request_id","snapshot_id"};
+        if(!keyvalet_protocol_fields(root,fields,4))goto failure;
+        const char *snapshot=keyvalet_protocol_string(root,"snapshot_id");
+        code=keyvalet_diagnostic_release(&s_snapshots,owner,e.monotonic_us,snapshot);
+        if(strcmp(code,"RELEASED"))goto failure;
+        int n=snprintf(out,capacity,"{\"type\":\"diagnostics_result\",\"protocol_version\":1,\"request_id\":\"%s\",\"snapshot_id\":\"%s\",\"accepted\":true,\"code\":\"RELEASED\"}",id,snapshot);
         cJSON_Delete(root);xSemaphoreGive(s_lock);return n;
     }
     if(!strcmp(type,"diagnostics_read")){

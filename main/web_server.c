@@ -958,7 +958,7 @@ static esp_err_t websocket_handler(httpd_req_t *request)
         if(n<=0||(size_t)n>=sizeof(reply))response=ESP_FAIL;
         else{httpd_ws_frame_t answer={.final=true,.type=HTTPD_WS_TYPE_TEXT,.payload=(uint8_t*)reply,.len=(size_t)n};response=httpd_ws_send_frame(request,&answer);}
     }else if (type != NULL && (!strcmp(type,"readiness_begin")||!strcmp(type,"readiness_proof")
-        ||!strcmp(type,"diagnostics_begin")||!strcmp(type,"diagnostics_read"))) {
+        ||!strcmp(type,"diagnostics_begin")||!strcmp(type,"diagnostics_read")||!strcmp(type,"diagnostics_release"))) {
         char reply[2048];
         int n=keyvalet_readiness_service_handle(httpd_req_to_sockfd(request),(char*)payload,frame.len,reply,sizeof(reply));
         if(n<=0||(size_t)n>=sizeof(reply))response=ESP_FAIL;

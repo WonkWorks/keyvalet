@@ -4,6 +4,8 @@ For current Foundation firmware use the [UNLOCK-V4 contract](#foundation-normal-
 and [device events](V07_DEVICE_EVENTS.md). Earlier M5/M6 and dev1/dev2
 descriptions below document their respective releases.
 
+For v0.8.0-dev4, see [snapshot release and receipt admission](#snapshot-release-and-receipt-admission).
+
 The M6 [ADMIN-V1 lifecycle pass](M6_ADMIN_LIFECYCLE.md) implements the strict
 operation-specific administrative challenge/proof domain, verified mutations,
 independent disabled-device maintenance and narrow current-authority USB recovery.
@@ -492,6 +494,81 @@ Diagnostic builds accept exact allowlisted `KVTEST` commands for finite Lock 1
 or Lock 2 pulses, chirp, LED, status, safe reboot, and bounded read-only journal
 inspection. Production omits the parser. Neither build exposes arbitrary GPIO,
 flash erase, unsigned journal acknowledgment, or OTA commands.
+## Snapshot release and receipt admission
+
+Both dev4 roles advertise `welcome.capabilities.snapshot_release_v1: true`
+on WSS protocol 1. Require the approved image and this capability before
+using the new operations. The flag grants no privilege. Four WSS connections
+share two 8192-byte diagnostic slots and one separate 1536-byte ADMIN receipt
+buffer. Recovery retains its existing operational restrictions.
+
+Use the same authenticated connection throughout. Request IDs, snapshot IDs
+and operation IDs below stand for 32 lowercase hex digits each. Send fresh
+request IDs. The only allowed fields are those shown. Release after complete
+readback and verification, before the next acquisition or ADMIN proof.
+
+```json
+{"type":"diagnostics_release","protocol_version":1,"request_id":"<request>","snapshot_id":"<snapshot>"}
+{"type":"admin_diagnostics_release","protocol_version":1,"request_id":"<request>","snapshot_id":"<snapshot>"}
+{"type":"admin_receipt_release","protocol_version":1,"request_id":"<request>","operation_id":"<operation>","snapshot_id":"<snapshot>"}
+```
+
+The corresponding successful replies echo the request and snapshot IDs.
+For administrative diagnostics the returned operation ID is the lease ID
+from `admin_diagnostics_snapshot`. For a receipt it is the original proof's
+operation ID. Verify all fields before proceeding.
+
+```json
+{"type":"diagnostics_result","protocol_version":1,"request_id":"<request>","snapshot_id":"<snapshot>","accepted":true,"code":"RELEASED"}
+{"type":"admin_result","protocol_version":1,"request_id":"<request>","operation_id":"<lease>","snapshot_id":"<snapshot>","accepted":true,"code":"RELEASED"}
+{"type":"admin_result","protocol_version":1,"request_id":"<request>","operation_id":"<operation>","snapshot_id":"<snapshot>","accepted":true,"code":"RELEASED"}
+```
+
+Operational diagnostics require live READY and the same session and
+authorization ID. A renewal retaining that ID preserves the outstanding
+snapshot. A changed ID invalidates the old one. Administrative diagnostics
+require the current signed VERIFY lease, session and lifecycle. A successful
+new VERIFY invalidates only the previous maintenance lease's diagnostics.
+Receipt access requires the original signed ADMIN operation, session and
+snapshot ID, even after disablement or deauthorization. Releasing the receipt
+leaves the maintenance lease intact. The protected Recovery USB transport
+also accepts the two ADMIN release messages within its existing session.
+
+Reads remain repeatable, bounded to 512 bytes and do not extend the 30-second
+monotonic lifetime. Expiry is inclusive at 30 seconds. Disconnect clears
+owned RAM. A stale release cannot clear a replacement. Release is read-only
+with respect to persistent state, replay, policy and journal.
+
+Errors use the existing `diagnostics_result` or `admin_result` with
+`accepted:false`, request ID and code. ADMIN errors also carry `operation_id`
+(empty before proof identification). No release error returns snapshot bytes.
+Preserve the exact code for diagnostics.
+
+| Code | Meaning |
+| --- | --- |
+| `BUSY` / `SNAPSHOT_OUTSTANDING` | Both diagnostic slots occupied / this owner already holds one |
+| `RECEIPT_BUSY` / `RECEIPT_OUTSTANDING` | Another session / this session holds the single receipt |
+| `RECEIPT_UNAVAILABLE` | Receipt ID allocation or VERIFY signing failed |
+| `NOT_AUTHORIZED` / `MAINTENANCE_AUTHORIZATION_REQUIRED` | Wrong owner or missing live authorization |
+| `SNAPSHOT_EXPIRED_OR_UNKNOWN` | Unknown, released or expired ID |
+| `MALFORMED` / `INVALID_RANGE` / `UNAVAILABLE` | Invalid frame, invalid read range or diagnostic capture failure |
+
+After proof validation the ADMIN mutex reserves the receipt before durable
+intent, replay consumption or execution. Contention rejects the proof before
+mutation. The challenge is consumed. Resolve capacity and obtain a fresh
+challenge for any separately authorized attempt. A lost reply or failed
+post-mutation signature still requires reconciliation. Never repeat a mutation
+because a read or release failed.
+
+TowneCore must release every verified receipt, including VERIFY_STATE and
+each mutation, before sending another proof on a reused socket. Verify the
+exact bytes, digest, signed identity and operation binding first. Retain the
+verified evidence for backend reconciliation. Release diagnostics after
+digest and state validation on both initial acquisition and renewal. Keep
+event buffering and the existing request correlation active during release.
+Older firmware lacks this capability. The legacy wire path stays gated by
+the approved image. For the coordinated upgrade see [OTA](V07_DUAL_IMAGE_OTA.md).
+
 ## Foundation Normal UNLOCK-V4
 
 The protocol-1 WSS welcome advertises `capabilities.unlock_v4: true` on Normal

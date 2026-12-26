@@ -106,6 +106,9 @@ void fixture_policy(unsigned field){
     case 7:policy.lifecycle_epoch[0]++;break;case 8:clock_valid=false;break;case 9:tls_ready=false;break;case 10:policy.enabled=true;break;case 11:channels_approved=false;break;case 12:administration_healthy=false;break;}
 }
 const char *fixture_handle(int fd,const char *json){int n=keyvalet_readiness_service_handle(fd,json,strlen(json),response,sizeof(response));assert(n>0&&n<(int)sizeof(response));return response;}
+int fixture_exchange(int fd,const char *json,char *out,size_t size){
+    return keyvalet_readiness_service_handle(fd,json,strlen(json),out,size);
+}
 const char *fixture_identity(int fd){assert(keyvalet_readiness_service_identity(fd,"welcome",response,sizeof(response))>0);return response;}
 const char *fixture_sign(const char *message,int bad){
     uint8_t hash[32],raw[64];mbedtls_mpi r,s;mbedtls_mpi_init(&r);mbedtls_mpi_init(&s);
