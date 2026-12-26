@@ -2,6 +2,10 @@
 
 ## v0.8.0-dev4 snapshot contention correction — December 26, 2026
 
+See the [verified release record](V07_DEVELOPMENT_RELEASE.md#v080-dev4-snapshot-contention)
+and [Green OTA prerequisites](V07_DUAL_IMAGE_OTA.md#green-v080-dev3-to-v080-dev4).
+The existing TowneCore client requires changes before Green can upgrade.
+
 The C3B maintenance failure exposed a shared allocation boundary. Dev4
 reserves one independent ADMIN receipt before execution and adds explicit
 [snapshot release](PROTOCOL.md#snapshot-release-and-receipt-admission).

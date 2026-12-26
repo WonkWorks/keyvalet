@@ -1,5 +1,43 @@
 # Development releases
 
+## v0.8.0-dev4 snapshot contention
+
+[Immutable prerelease](https://github.com/WonkWorks/keyvalet/releases/tag/keyvalet-v0.8.0-dev4)
+from `7e5476cc0825d823baefef5199a2a5a7d61ab2fe`, tree
+`ae49b0b321805f4202053847171fe070bf822b38`. The tag pins the firmware
+commit. This release record follows it on main.
+
+| Role | Slot | Bytes | SHA-256 |
+| --- | --- | ---: | --- |
+| Normal | ota_1 / 0x290000 | 1,259,360 | `0d7c26bd896ce1f68015b63a00525461385962c4e1c942b5816cd29d4fa58d9e` |
+| Recovery | ota_0 / 0x10000 | 1,253,296 | `97fabc1c569950e609745a3e99d7da8a5e4a1c8b335545533196e50ee3895bea` |
+
+Normal runtime identity `7e5476cc0825-clean-production-f0f8b9bb8bac5d0ab5d91f4cac50186d0a6c9c5f30df576b1834a6548f939566`
+
+Recovery runtime identity `7e5476cc0825-clean-recovery-74128c2c794b230ca80adad7643a5098bd29297c453548260e1d9c22d3cc9057`
+
+Pair identity `a4bb9adc82b70c2bdd5f7b363141ebf3c09c6a430fb383b5443d7ff52e49ef28`
+
+release.json SHA-256 `7ab68c9cd03429b97af4960de9575c2078d28646a5dd0c55a5ee5199fb35dd19`
+
+Two independent ESP-IDF v5.5.5 builds per role reproduced all 12 package files and both ELFs byte for byte. The 15 assets include the qualification record. Reader 3, maintenance format 2, rollback bootloader, partition table and factory OTA metadata match dev3.
+
+All 53 regressions passed across runs including a separate private PTY run. The event suite, six candidate package tests, both startup and connectivity stack checks, and sanitized ADMIN integration including the 165-process dual-image matrix passed. Physical acceptance remains pending.
+
+The new receipt adds 1536 payload bytes and 120 bytes of metadata and alignment. Removing redundant client fields saves 320 bytes. Net static RAM increase is 1336 bytes per image. Normal BSS is 91672 bytes and Recovery BSS is 95544 bytes. The diagnostic slots and capture workspace are unchanged.
+
+The 15 downloaded assets matched the clean builds and GitHub digests.
+The [release checksums](https://github.com/WonkWorks/keyvalet/releases/download/keyvalet-v0.8.0-dev4/SHA256SUMS)
+cover the canonical package. Source provenance includes both ELF digests.
+Reproduce from a clean tagged checkout with ESP-IDF v5.5.5 and esptool 4.12.0.
+
+```sh
+python tools/qualify_factory.py --release-id keyvalet-v0.8.0-dev4 --output /tmp/keyvalet-v080-dev4-qualification
+```
+
+See [snapshot release](PROTOCOL.md#snapshot-release-and-receipt-admission)
+and [Green OTA prerequisites](V07_DUAL_IMAGE_OTA.md#green-v080-dev3-to-v080-dev4).
+
 ## v0.8.0-dev3 UNLOCK-V4
 
 [Immutable prerelease](https://github.com/WonkWorks/keyvalet/releases/tag/keyvalet-v0.8.0-dev3)

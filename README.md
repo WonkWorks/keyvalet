@@ -12,6 +12,11 @@ or a publisher-operated provisioning service.
 ## Versions and development status
 
 - **Current development prerelease:** immutable
+  [keyvalet-v0.8.0-dev4](https://github.com/WonkWorks/keyvalet/releases/tag/keyvalet-v0.8.0-dev4).
+  See [release identities](docs/V07_DEVELOPMENT_RELEASE.md#v080-dev4-snapshot-contention),
+  [snapshot ownership](docs/PROTOCOL.md#snapshot-release-and-receipt-admission)
+  and [dev3 OTA prerequisites](docs/V07_DUAL_IMAGE_OTA.md#green-v080-dev3-to-v080-dev4).
+- **Previous v0.8 development prerelease:** immutable
   [keyvalet-v0.8.0-dev3](https://github.com/WonkWorks/keyvalet/releases/tag/keyvalet-v0.8.0-dev3).
   Normal requires [UNLOCK-V4](docs/PROTOCOL.md#foundation-normal-unlock-v4).
   Recovery prohibits actuation. See [release identities](docs/V07_DEVELOPMENT_RELEASE.md#v080-dev3-unlock-v4)
@@ -41,7 +46,7 @@ or a publisher-operated provisioning service.
 
 Official firmware distribution uses **public, versioned GitHub Releases** in the
 configured `WonkWorks/keyvalet` repository. Source pushes and binary Release
-publication require separate authorization. Physical acceptance of v0.8.0-dev3
+publication require separate authorization. Physical acceptance of v0.8.0-dev4
 remains pending.
 [Publication boundaries and source delivery](docs/PUBLICATION.md) remain;
 never substitute a floating `latest` for an approved immutable release.

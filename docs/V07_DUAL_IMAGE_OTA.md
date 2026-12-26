@@ -1,5 +1,45 @@
 # Dual-image OTA contract
 
+## Green v0.8.0-dev3 to v0.8.0-dev4
+
+The [dev4 release](V07_DEVELOPMENT_RELEASE.md#v080-dev4-snapshot-contention)
+preserves reader 3, maintenance format 2, the role declarations and the
+fixed-partition upgrade procedure. The published packages passed TowneCore's
+offline catalog verifier and cross-release pair policy. Green's previous
+dev3 OTA completed with phase 3. Its most recent recorded generation is 4.
+
+**Hold physical OTA until the TowneCore client is qualified for a second
+consecutive update.** The December 26 client has three independent gates.
+
+1. `src/modules/keyvalet/ota.js` rejects entry to installed Recovery if
+   firmware status has phase 3. The previous successful recovery activation
+   leaves that durable record. Require signed, healthy, completed source
+   evidence for the exact approved installed pair and matching firmware
+   record before allowing new entry. Keep existing pending/uncertain guards.
+2. `public/assets/keyvalet/maintenance.js` treats any phase-3 pair as target
+   completion. `ota-protocol.js` requires an absent pair for PAIR_BEGIN.
+   Distinguish the completed source from the target. Bind that source and
+   its prior record to the new job before mutation. Verify the new Normal,
+   previous pair and fresh transaction evidence before PAIR_BEGIN. The
+   firmware chains a completed record to the new pair. Do not delete old
+   evidence or authorize an unrelated, incomplete or mixed pair.
+3. `src/modules/keyvalet/operational.js` pins dev3 source. Admit the exact
+   approved dev4 source and build before restoring operational access.
+   Implement [explicit release](PROTOCOL.md#snapshot-release-and-receipt-admission)
+   for every verified diagnostic and receipt. A reused socket must release
+   the previous receipt before a new proof, including OTA and journal ACK.
+
+Test a second upgrade from a retained completed record with both roles,
+interrupted transfers, lost releases, unchanged commissioning and signed
+preservation checks. Require OPS_MANAGER approval of the exact dev4 package
+and retain dev3 approval. After client deployment and separate authorization,
+follow the same disabled, recovery-first sequence below using dev3 as source
+and dev4 as target. Verify the approved surviving image at each step.
+Reconcile pending custody, confirm closure, preserve generation, credentials,
+assignment, channels, journal epoch and ACK cursor. Keep the disabled policy
+fixed until final exact-pair verification. Re-enable only by separate signed
+operation. No factory replacement or recommissioning is required by firmware.
+
 ## Green v0.8.0-dev2 to v0.8.0-dev3
 
 The [UNLOCK-V4 release](V07_DEVELOPMENT_RELEASE.md#v080-dev3-unlock-v4)

@@ -4,7 +4,14 @@ Copyright © 2026 Evan W. Cash (WonkWorks). KeyValet-owned documentation is
 GPL-3.0-or-later; see [LICENSE](../LICENSE). This is an engineering compliance
 record, not legal advice.
 
-## Current development prerelease — December 25, 2026
+## Current development prerelease — December 26, 2026
+
+[KeyValet v0.8.0-dev4](https://github.com/WonkWorks/keyvalet/releases/tag/keyvalet-v0.8.0-dev4)
+pins `7e5476cc0825d823baefef5199a2a5a7d61ab2fe`. See the
+[release record](V07_DEVELOPMENT_RELEASE.md#v080-dev4-snapshot-contention)
+and [OTA prerequisites](V07_DUAL_IMAGE_OTA.md#green-v080-dev3-to-v080-dev4).
+
+## Previous development prerelease — December 25, 2026
 
 [KeyValet v0.8.0-dev3](https://github.com/WonkWorks/keyvalet/releases/tag/keyvalet-v0.8.0-dev3)
 pins `fca114d60593a5e58eac292c7ed47d32cf279dc3`.
