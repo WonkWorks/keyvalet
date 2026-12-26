@@ -41,11 +41,21 @@ def main():
             parser.error(f"Missing host dependency: {executable} must be on PATH.")
     with tempfile.TemporaryDirectory(prefix="keyvalet-tls-test-") as temporary:
         tmp = Path(temporary)
+        web = (ROOT / 'main/web_server.c').read_text()
+        def section(start, end):
+            return web[web.index(start):web.index(end, web.index(start))]
+        (tmp / 'batch_handler.h').write_text(
+            section('static const char *json_string(', 'static esp_err_t ws_send_json(')
+            + section('static bool add_journal_record_json(', 'static esp_err_t handle_journal_ack(')
+              .rsplit('#ifndef CONFIG_KEYVALET_FOUNDATION', 1)[0])
         shared = tmp / "firmware.so"
         subprocess.run(["cc", "-shared", "-fPIC", "-D_GNU_SOURCE", "-std=c11", "-Wall", "-Wextra", "-Werror",
-            "-Wno-sign-compare", "-I" + str(ROOT / "tests/host_stubs"), "-I" + str(ROOT / "main"),
+            "-Wno-sign-compare", "-DCONFIG_KEYVALET_FOUNDATION=1", "-I" + str(tmp),
+            "-I" + str(ROOT / "tests/host_stubs"), "-I" + str(ROOT / "main"),
             "-I" + str(MBED / "include"), "-I" + str(IDF / "components/json/cJSON"),
             str(ROOT / "tests/tls_identity_test.c"), str(ROOT / "tests/event_log_stub.c"), str(ROOT / "main/tls_material.c"),
+            *[str(ROOT / 'main' / (name + '.c')) for name in
+              ('journal_format', 'journal_history', 'replay_record', 'replay_window', 'protocol_json')],
             str(IDF / "components/json/cJSON/cJSON.c"),
             str(args.mbedtls_build / "library/libmbedx509.a"), str(args.mbedtls_build / "library/libmbedcrypto.a"),
             "-lpthread", "-lm", "-o", str(shared)], check=True)
@@ -172,6 +182,71 @@ def main():
         for original in (nonce,operation,digest,fw.keyvalet_tls_device_uid(),b'KEYVALET-STATE-RECEIPT-V1'):
             assert not verifies(message.replace(original,b'X'+original[1:],1))
         assert fw.keyvalet_tls_state_receipt(nonce,operation,digest,C.create_string_buffer(bytes(32)),signature)!=0
+        fw.test_batch.argtypes = [C.c_char_p]
+        fw.test_batch.restype = C.c_char_p
+        request = dict(type='journal_get', protocol_version=2, request_id='ab'*16,
+                       journal_epoch='12'*16, from_sequence='9007199254740993', limit=8)
+        def read(**fields):
+            response = fw.test_batch(json.dumps(dict(request, **fields)).encode())
+            return json.loads(response) if response else None
+
+        def canonical(batch):
+            gap = batch['gap']
+            lines = ['KEYVALET-JOURNAL-BATCH-V1', batch['device_uid'], batch['journal_epoch'],
+                     batch['request_id'],
+                     f"{batch['requested_from_sequence']} {batch['requested_limit']} {batch['next_sequence']} "
+                     f"{batch['returned_count']} {int(batch['more'])}",
+                     f"{batch['oldest_available_sequence']} {batch['latest_available_sequence']} "
+                     f"{batch['highest_produced_sequence']}",
+                     f"{int(gap['exists'])} {gap['start_sequence']} {gap['end_sequence']}"]
+            for record in batch['records']:
+                lines.append(' '.join(str(record[k]) for k in
+                    ('sequence','event_schema_version','event_id','event','uptime_ms')) +
+                    f" {json.dumps(record['utc_s'])} {record['flags']} {record['detail']} {record['metadata_hex']}")
+            return ('\n'.join(lines)+'\n').encode()
+
+        def verify_batch(batch):
+            raw = bytes.fromhex(batch['batch_signature'])
+            assert len(raw) == 64
+            pair = integer(raw[:32])+integer(raw[32:])
+            (tmp/'receipt.sig').write_bytes(b'\x30'+bytes([len(pair)])+pair)
+            assert verifies(canonical(batch)) and not verifies(message)
+
+        batch = read()
+        assert batch['returned_count']==8 and batch['requested_limit']==8
+        assert batch['records'][0]['uptime_ms']==str(2**64-1)
+        assert batch['records'][0]['utc_s'] is None and batch['records'][1]['utc_s']==1800000000
+        verify_batch(batch)
+        repeated = read()
+        assert canonical(repeated)==canonical(batch)
+        verify_batch(repeated)
+        for obj in (batch, batch['gap'], batch['records'][0], batch['records'][1]):
+            for field, value in obj.items():
+                if field in ('type','protocol_version','device_id','records','gap','batch_signature'):
+                    continue
+                obj[field] = not value if isinstance(value,bool) else '0' if value is None else str(value)+'1'
+                assert not verifies(canonical(batch)), field
+                obj[field] = value
+        batch['records'].reverse()
+        assert not verifies(canonical(batch))
+        gap = read(from_sequence=1,limit=1)
+        assert gap['gap']['exists'] and not gap['records'] and gap['more']
+        verify_batch(gap)
+        assert not verifies(canonical(gap).replace(b'1 9007199254740992\n',b'1 9007199254740991\n'))
+        tail = read(from_sequence='9007199254741001')
+        assert not tail['records'] and not tail['more'] and not tail['gap']['exists']
+        verify_batch(tail)
+        verify_batch(read(limit=1,request_id='cd'*16))
+        for invalid in (dict(request_id='x'),dict(journal_epoch='00'*16),dict(limit=9),
+                        dict(from_sequence='01'),dict(from_sequence=2**53),dict(from_sequence='9007199254741002'),
+                        dict(records='forged'),dict(batch_signature='forged')):
+            assert read(**invalid) is None
+        fw.test_network(0)
+        assert read() is None
+        fw.test_network(1)
+        assert fw.test_identity_preserved()==1
+        verify_batch(read())
+        print('PASS signed journal batches, repeat, gap, tail, reboot, tampering and fail-closed signing')
         assert fw.test_identity_preserved()==1
         assert fw.test_reboot() == 0 and fw.test_ready() and public(False)[1] == original_key
         for origin in (None, b"null", b"https://evil.example.com", b"https://staff.example.com.evil", b"http://staff.example.com"):

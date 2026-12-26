@@ -149,7 +149,11 @@ For ACK, the authorized backend attests that it saved records or explicit gaps
 through the requested cursor. Firmware checks exact prior cursor, epoch,
 non-backward movement and the produced upper bound. The evidence digest binds
 that attestation; the device cannot independently inspect future TowneCore
-storage. WSS delivery alone never advances ACK. P2D4 ingestion is not implemented.
+storage. WSS delivery alone never advances ACK. From dev5, verify [signed
+batch evidence](PROTOCOL.md#signed-journal-batches-and-ready-preserving-ack)
+before persistence. A healthy applied ACK preserves READY. The ADMIN mutex
+serializes the intent, replay, cursor and receipt writes. A pending intent
+found at boot or an unresolved result blocks READY until reconciliation.
 
 ## Persistence, replay and interruptions
 

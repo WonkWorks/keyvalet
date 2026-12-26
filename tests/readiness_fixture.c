@@ -23,7 +23,7 @@ static bool channels_approved=true;
 static bool administration_healthy=true;
 static bool journal_bound=true,local_health=true,selected_running=true,ota_valid=true;
 static unsigned boot_reads,state_reads;
-bool keyvalet_admin_store_healthy(void){return administration_healthy;}
+bool keyvalet_admin_service_operational_safe(void){return administration_healthy;}
 bool keyvalet_maintenance_operational_safe(void){return true;}
 static int64_t utc=1800000000,mono=1000000;
 static unsigned random_state=7861,writes;

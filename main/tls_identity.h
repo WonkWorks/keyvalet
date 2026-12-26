@@ -23,6 +23,9 @@ typedef struct {
 esp_err_t keyvalet_tls_public_status_get(keyvalet_tls_public_status_t *status);
 esp_err_t keyvalet_tls_state_receipt(const char *backend_nonce,const char *operation_id,
     const char *snapshot_sha256,const uint8_t expected_spki[32],char signature_hex[129]);
+/* Only assembled journal reads. No caller-supplied message or digest. */
+esp_err_t keyvalet_tls_journal_batch(const keyvalet_journal_batch_t *batch,
+    char signature_hex[129]);
 
 typedef struct {
     uint32_t schema, generation, key_length, chain_length;

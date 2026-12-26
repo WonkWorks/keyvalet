@@ -460,18 +460,6 @@ ack_done:xSemaphoreGive(s_lock);return e;
     (void)op;(void)verify;(void)context;return ESP_ERR_NOT_ALLOWED;
 #endif
 }
-esp_err_t keyvalet_journal_read_epoch(const uint8_t epoch[16],uint64_t start,keyvalet_journal_record_t *records,size_t capacity,size_t *count,uint64_t *next,bool *more,uint64_t *gs,uint64_t *ge,keyvalet_journal_stats_t *stats)
-{
-#ifdef CONFIG_KEYVALET_FOUNDATION
-    /* Epoch is immutable once bound; corruption never falls back to V1. */
-    keyvalet_journal_stats_t state;
-    if(!epoch||keyvalet_journal_get_stats(&state)!=ESP_OK||!state.history_healthy||!keyvalet_history_bound(&state.history)||memcmp(epoch,state.history.epoch,16))return ESP_ERR_INVALID_STATE;
-    return keyvalet_journal_read_batch(start,records,capacity,count,next,more,gs,ge,stats);
-#else
-    (void)epoch;(void)start;(void)records;(void)capacity;(void)count;(void)next;(void)more;(void)gs;(void)ge;(void)stats;return ESP_ERR_NOT_ALLOWED;
-#endif
-}
-
 esp_err_t keyvalet_journal_get_stats(keyvalet_journal_stats_t *stats)
 {
     if (stats == NULL) return ESP_ERR_INVALID_ARG;
@@ -495,7 +483,7 @@ esp_err_t keyvalet_journal_get_sync_view(uint64_t from_sequence,
     return ESP_OK;
 }
 
-esp_err_t keyvalet_journal_read_batch(
+static esp_err_t read_batch(const uint8_t *epoch,
     uint64_t start_sequence, keyvalet_journal_record_t *records,
     size_t capacity, size_t *record_count, uint64_t *next_sequence,
     bool *more, uint64_t *gap_start_sequence, uint64_t *gap_end_sequence,
@@ -508,12 +496,45 @@ esp_err_t keyvalet_journal_read_batch(
         return ESP_ERR_INVALID_ARG;
     if (s_partition == NULL || s_lock == NULL) return ESP_ERR_INVALID_STATE;
     xSemaphoreTake(s_lock, portMAX_DELAY);
+    /* Check the binding, copy the records and capture the boundaries under
+     * one lock. Signing and JSON encoding happen after the lock is released. */
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    if (epoch && (!s_history_healthy || !keyvalet_history_bound(&s_history) ||
+                  memcmp(epoch, s_history.epoch, 16))) {
+        xSemaphoreGive(s_lock);
+        return ESP_ERR_INVALID_STATE;
+    }
+#else
+    (void)epoch;
+#endif
     const bool read = keyvalet_journal_ring_batch(
         &s_ring, start_sequence, records, capacity, record_count,
         next_sequence, more, gap_start_sequence, gap_end_sequence);
     if (read) stats_locked(snapshot);
     xSemaphoreGive(s_lock);
     return read ? ESP_OK : ESP_FAIL;
+}
+
+esp_err_t keyvalet_journal_read_epoch(const uint8_t epoch[16], uint64_t start,
+    keyvalet_journal_record_t *records, size_t capacity, size_t *count, uint64_t *next,
+    bool *more, uint64_t *gs, uint64_t *ge, keyvalet_journal_stats_t *stats)
+{
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    if (!epoch) return ESP_ERR_INVALID_STATE;
+    return read_batch(epoch, start, records, capacity, count, next, more, gs, ge, stats);
+#else
+    (void)epoch;(void)start;(void)records;(void)capacity;(void)count;(void)next;(void)more;(void)gs;(void)ge;(void)stats;return ESP_ERR_NOT_ALLOWED;
+#endif
+}
+
+esp_err_t keyvalet_journal_read_batch(
+    uint64_t start_sequence, keyvalet_journal_record_t *records,
+    size_t capacity, size_t *record_count, uint64_t *next_sequence,
+    bool *more, uint64_t *gap_start_sequence, uint64_t *gap_end_sequence,
+    keyvalet_journal_stats_t *snapshot)
+{
+    return read_batch(NULL, start_sequence, records, capacity, record_count,
+                      next_sequence, more, gap_start_sequence, gap_end_sequence, snapshot);
 }
 
 esp_err_t keyvalet_journal_read_recent(keyvalet_journal_record_t *records,

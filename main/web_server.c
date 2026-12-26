@@ -454,6 +454,10 @@ static bool json_u32(cJSON *object, const char *name, uint32_t *value)
 
 static bool json_u64(cJSON *object, const char *name, uint64_t *value)
 {
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    const char *decimal = json_string(object, name);
+    if (decimal) return keyvalet_protocol_u64(decimal, value);
+#endif
     int64_t parsed;
     if (!json_i64(object, name, &parsed)) return false;
     *value = (uint64_t)parsed;
@@ -716,6 +720,9 @@ static esp_err_t handle_journal_get(httpd_req_t *request, cJSON *root)
 {
 #ifdef CONFIG_KEYVALET_FOUNDATION
     const unsigned sync_protocol=2;
+    const char *const fields[]={"type","protocol_version","request_id","journal_epoch","from_sequence","limit"};
+    if(!keyvalet_protocol_fields(root,fields,6)||!keyvalet_protocol_hex(json_string(root,"request_id"),16))
+        return ws_result(request,NULL,false,"MALFORMED");
     const char *epoch_text=json_string(root,"journal_epoch");uint8_t epoch[16];
     if(!keyvalet_protocol_hex(epoch_text,16))return ws_result(request,NULL,false,"JOURNAL_EPOCH_REQUIRED");
     for(unsigned i=0;i<16;i++){unsigned byte;if(sscanf(epoch_text+i*2,"%2x",&byte)!=1)return ESP_FAIL;epoch[i]=(uint8_t)byte;}
@@ -748,6 +755,16 @@ static esp_err_t handle_journal_get(httpd_req_t *request, cJSON *root)
         &gap_start, &gap_end, &snapshot);
     if (result != ESP_OK)
         return ws_result(request, request_id, false, esp_err_to_name(result));
+#ifdef CONFIG_KEYVALET_FOUNDATION
+    const keyvalet_journal_batch_t batch = {
+        .request_id=request_id, .from=from_sequence, .next=next_sequence,
+        .gap_start=gap_start, .gap_end=gap_end, .limit=limit, .count=count, .more=more,
+        .snapshot=&snapshot, .records=records,
+    };
+    char signature[129];
+    if(keyvalet_tls_journal_batch(&batch,signature)!=ESP_OK)
+        return ws_result(request,request_id,false,"JOURNAL_EVIDENCE_UNAVAILABLE");
+#endif
     cJSON *response = cJSON_CreateObject();
     cJSON *items = response == NULL ? NULL : cJSON_AddArrayToObject(response, "records");
     cJSON *gap = response == NULL ? NULL : cJSON_AddObjectToObject(response, "gap");
@@ -756,7 +773,12 @@ static esp_err_t handle_journal_get(httpd_req_t *request, cJSON *root)
         return ESP_ERR_NO_MEM;
     }
 #ifdef CONFIG_KEYVALET_FOUNDATION
-    if(!cJSON_AddStringToObject(response,"device_uid",keyvalet_tls_device_uid())||!cJSON_AddStringToObject(response,"journal_epoch",epoch_text)){cJSON_Delete(response);return ESP_ERR_NO_MEM;}
+    if(!cJSON_AddStringToObject(response,"device_uid",keyvalet_tls_device_uid())||
+       !cJSON_AddStringToObject(response,"journal_epoch",epoch_text)||
+       !cJSON_AddNumberToObject(response,"requested_limit",limit)||
+       !cJSON_AddStringToObject(response,"batch_signature",signature)){
+        cJSON_Delete(response);return ESP_ERR_NO_MEM;
+    }
 #endif
     const bool complete =
         cJSON_AddStringToObject(response, "type", "journal_batch") &&

@@ -494,6 +494,85 @@ Diagnostic builds accept exact allowlisted `KVTEST` commands for finite Lock 1
 or Lock 2 pulses, chirp, LED, status, safe reboot, and bounded read-only journal
 inspection. Production omits the parser. Neither build exposes arbitrary GPIO,
 flash erase, unsigned journal acknowledgment, or OTA commands.
+## Signed journal batches and READY-preserving ACK
+
+Both v0.8.0-dev5 images advertise `welcome.capabilities.journal_batch_signature_v1`
+and `ack_preserves_ready_v1` as true. Require the approved firmware identity
+and both flags for automatic synchronization. The flags grant no privileges.
+The existing authenticated READY or same-session signed VERIFY_STATE lease
+permits a read. Recovery supports maintenance reads only. Neither read path
+authorizes an ACK.
+
+Send exactly these fields over WSS. Use a fresh 16-byte lowercase hex request
+ID and the bound 16-byte lowercase hex journal epoch. The positive cursor
+accepts canonical unsigned decimal text through uint64 or a safe JSON integer
+through 9007199254740991. The numeric limit is 1–8.
+
+```json
+{"type":"journal_get","protocol_version":2,"request_id":"0123456789abcdef0123456789abcdef","journal_epoch":"1234567890abcdef1234567890abcdef","from_sequence":"873","limit":8}
+```
+
+Every successful Foundation `journal_batch` v2 adds `requested_limit` (number)
+and `batch_signature` (128 lowercase hex digits). The device checks the epoch
+and copies the records, gap and boundaries under one journal lock. It releases
+that lock before signing. A later append or rollover cannot change this copy.
+The active commissioned TLS key signs SHA-256 of the following ASCII bytes with
+ECDSA P-256. The signature is 32-byte big-endian r followed by 32-byte
+big-endian s. No key, digest, records or gap can be supplied for signing.
+Failure returns an error, including `JOURNAL_EVIDENCE_UNAVAILABLE` for signing
+failure. There is no unsigned success fallback.
+
+Use one ASCII space between fields, LF after **every** line including the last,
+no BOM, no trailing spaces and no terminating NUL. Substitute the indicated
+response values. Use shortest decimal integers, 0/1 for booleans, literal
+`null` for absent UTC and lowercase hex for bytes. The last line repeats
+once per record, in array order, and is absent for zero records.
+
+```text
+KEYVALET-JOURNAL-BATCH-V1
+device_uid
+journal_epoch
+request_id
+requested_from_sequence requested_limit next_sequence returned_count more
+oldest_available_sequence latest_available_sequence highest_produced_sequence
+gap.exists gap.start_sequence gap.end_sequence
+sequence event_schema_version event_id event uptime_ms utc_s flags detail metadata_hex
+```
+
+The domain fixes `type=journal_batch` and `protocol_version=2`. Require
+the exact existing v2 fields plus the two additions, no duplicates or unknown
+fields. The top-level and every record's `device_id` must equal `keyvalet-`
+plus the last six hex digits of the signed full UID. Require schema 1 and the
+documented ID/name pairing, uint16 flags, uint32 detail, 12-byte metadata
+and safe integer UTC exactly when flag bit 0 is set. Sequence, boundary,
+gap and uptime values remain decimal strings. Check the request ID, limit,
+epoch, full UID and starting cursor against the intended request.
+
+Verify the signature **on the backend before authoritative persistence** using
+the current commissioned public key pinned to the accepted installation,
+generation and TLS SPKI. Never use a browser-provided verification key or
+trust a browser verification result. Check the fresh signed state and durable
+head. Require contiguous coverage of `[requested_from_sequence,next_sequence)`
+by the ordered records and at most one inclusive gap. A missing gap has two
+zero endpoints. Check count against the array and limit, and `more` against
+`next_sequence <= highest_produced_sequence`. The limit bounds records, so
+a retired gap may span more sequences. Stop for reconciliation if the result
+crosses the authorized synchronization bound. A gap-only batch is evidence.
+An empty, gap-free read at produced + 1 advances nothing. A repeated read may
+have different boundaries or signature. Deduplicate by committed sequence
+coverage, never by signature bytes.
+
+Persist the full signed batch and chain link, verify readback, then authorize
+only the durable contiguous prefix through existing signed ADMIN
+`ACK_JOURNAL_V2`. Bind the exact prior cursor, epoch, target and stored
+evidence digest. Refresh VERIFY_STATE as needed and release each verified
+receipt before the next proof. Successful healthy ACK leaves existing READY
+contexts, expiry, LED and opening authority intact. It neither grants nor
+renews READY. An uncertain outcome or unhealthy storage revokes access.
+Inspect fresh signed state and reconcile the original intent before proceeding.
+Never replay a lost proof. Preserve historical unsigned evidence with its
+original provenance. A later signed ACK cannot authenticate those old records.
+
 ## Snapshot release and receipt admission
 
 Both dev4 roles advertise `welcome.capabilities.snapshot_release_v1: true`

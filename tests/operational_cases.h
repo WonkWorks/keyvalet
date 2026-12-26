@@ -1,6 +1,54 @@
 /* Actual lifecycle/READY/P-256/replay/journal/controller/GPIO path. Only SDK
  * peripherals and persistent media use the existing host adapters. */
 static unsigned operational_case;
+#ifndef CONFIG_KEYVALET_RECOVERY_ONLY
+static unsigned ack_failure;
+static cJSON *advance_ack(void)
+{
+    keyvalet_journal_stats_t journal;
+    CHECK(keyvalet_journal_get_stats(&journal)==ESP_OK && journal.produced_sequence>journal.history.ack);
+    uint8_t payload[112];
+    common(payload,sizeof(payload));
+    memcpy(payload+40,journal.history.epoch,16);
+    keyvalet_admin_put(payload+56,journal.history.ack,8);
+    keyvalet_admin_put(payload+64,journal.produced_sequence,8);
+    memset(payload+80,4,32);
+    if(ack_failure){
+        disk->ack_target=journal.produced_sequence;
+        if(ack_failure==4)receipt_available=false;
+        else {fault_key="history_v2";fault_mode=ack_failure;}
+    }
+    check_ack_ready=!ack_failure;
+    cJSON *result=operate(KV_ADMIN_ACK,payload,sizeof(payload),0);
+    check_ack_ready=false;
+    return result;
+}
+
+static void ack_failure_attempt(void)
+{
+    initialize();
+    maintenance_ready();
+    operational_ready_fd=11;operational_ready();operational_ready_fd=10;
+    cJSON *r=advance_ack();
+    code(r,ack_failure==4?"RECONCILIATION_REQUIRED":"PERSISTENCE_UNCERTAIN");
+    cJSON_Delete(r);
+    CHECK(!keyvalet_admin_service_operational_safe());
+    CHECK(!keyvalet_readiness_service_count()&&!keyvalet_status_led_is_on());
+    CHECK(!keyvalet_readiness_service_authorized(11)&&!pulse_requests);
+}
+static void ack_failure_reboot(void)
+{
+    counter=100;utc+=20;initialize();
+    keyvalet_journal_stats_t journal;
+    CHECK(keyvalet_journal_get_stats(&journal)==ESP_OK && journal.history_healthy);
+    CHECK(journal.history.ack==(ack_failure==1?0:disk->ack_target));
+    CHECK(keyvalet_admin_store_latest()->outcome==
+          (ack_failure==1?KV_ADMIN_NOT_APPLIED_RECOVERED:KV_ADMIN_APPLIED_RECOVERED));
+    CHECK(keyvalet_admin_service_operational_safe()&&!keyvalet_readiness_service_count());
+    CHECK(!pulse_requests);
+    printf("PASS ACK failure and reboot %u\n",ack_failure);
+}
+#endif
 static void operational_cases(void){
     cell_t *c=find("keyvalet","trust_v1",false);keyvalet_lifecycle_t lc;
     CHECK(c&&keyvalet_lifecycle_decode(c->bytes,c->size,&lc));
@@ -115,9 +163,18 @@ static void operational_cases(void){
     CHECK(keyvalet_readiness_service_unlock(11,&a,&p,&reference)!=ESP_OK&&
           !reference&&s_operation_guard[1].operation_ref==request.reference);
     CHECK(keyvalet_readiness_service_unlock(10,&a,&p,&reference)!=ESP_OK&&pulse_requests==1);
-    keyvalet_readiness_service_disconnect(10);micros+=350000;pulse_timer.callback(pulse_timer.arg);
+    micros+=350000;pulse_timer.callback(pulse_timer.arg);
     CHECK(!gpio[3]&&!gpio[10]);micros+=2000000;pulse_timer.callback(pulse_timer.arg);
     CHECK(s_operation_guard[1].operation_ref==request.reference);
+    if(operational_case==0){
+        cJSON *ack=advance_ack();code(ack,"APPLIED");finish_result(ack,10);
+        CHECK(keyvalet_readiness_service_count()==2&&keyvalet_status_led_is_on());
+        CHECK(keyvalet_readiness_service_authorized(10)&&keyvalet_readiness_service_authorized(11));
+        CHECK(s_operation_guard[1].operation_ref==request.reference&&pulse_requests==1);
+        CHECK(keyvalet_journal_get_stats(&journal)==ESP_OK&&journal.history.ack>0);
+        printf("PASS ACK preserved both READY contexts and active opening allowance\n");
+    }
+    keyvalet_readiness_service_disconnect(10);
     /* A different READY browser with its own valid command cannot replace
      * this allowance after the shared output has recovered. */
     keyvalet_unlock_authorization_payload_t other=p;

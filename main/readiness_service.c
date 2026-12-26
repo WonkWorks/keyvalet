@@ -2,7 +2,7 @@
 #include "readiness.h"
 #include "device_diagnostics.h"
 #include "protocol_json.h"
-#include "admin_store.h"
+#include "admin_service.h"
 #include "security.h"
 #include "build_identity.h"
 #include "hardware_profile.h"
@@ -108,7 +108,7 @@ static void environment(keyvalet_ready_environment_t *e)
     memset(e,0,sizeof(*e));e->trust_healthy=keyvalet_security_is_available();
     e->settings_healthy=keyvalet_settings_healthy();e->lifecycle_present=keyvalet_security_lifecycle_get(&e->lifecycle);
     e->channels_approved=keyvalet_settings_channels_approved();
-    e->administration_healthy=keyvalet_admin_store_healthy()&&keyvalet_maintenance_operational_safe()&&keyvalet_journal_get_stats(&journal)==ESP_OK&&journal.history_healthy&&keyvalet_history_bound(&journal.history)&&journal.health!=KEYVALET_JOURNAL_UNAVAILABLE;
+    e->administration_healthy=keyvalet_admin_service_operational_safe()&&keyvalet_maintenance_operational_safe()&&keyvalet_journal_get_stats(&journal)==ESP_OK&&journal.history_healthy&&keyvalet_history_bound(&journal.history)&&journal.health!=KEYVALET_JOURNAL_UNAVAILABLE;
     const esp_partition_t *run=esp_ota_get_running_partition();esp_ota_img_states_t ota;
     e->administration_healthy=e->administration_healthy&&keyvalet_bootstrap_local_health_confirmed()&&
         run&&run==esp_ota_get_boot_partition()&&esp_ota_get_state_partition(run,&ota)==ESP_OK&&ota==ESP_OTA_IMG_VALID;
@@ -183,7 +183,7 @@ int keyvalet_readiness_service_identity(int fd,const char *type,char *out,size_t
 {
     if(!s_lock)return -1;
     xSemaphoreTake(s_lock,portMAX_DELAY);keyvalet_ready_client_t *c=keyvalet_readiness_client(&s_state,fd);
-    int n=snprintf(out,capacity,"{\"type\":\"%s\",\"protocol_version\":1,\"device_uid\":\"%s\",\"firmware\":\"%s\",\"boot_id\":\"%s\",\"session_id\":\"%s\",\"connection_state\":\"CONNECTED_UNVERIFIED\",\"capabilities\":{\"readiness_v1\":true,\"diagnostics_v1\":true,\"snapshot_release_v1\":true,\"maintenance_diagnostics\":true,\"admin_v1\":true,\"unlock_v4\":" KEYVALET_ACTUATION_CAPABLE_JSON ",\"actuation_capable\":" KEYVALET_ACTUATION_CAPABLE_JSON "}}",
+    int n=snprintf(out,capacity,"{\"type\":\"%s\",\"protocol_version\":1,\"device_uid\":\"%s\",\"firmware\":\"%s\",\"boot_id\":\"%s\",\"session_id\":\"%s\",\"connection_state\":\"CONNECTED_UNVERIFIED\",\"capabilities\":{\"readiness_v1\":true,\"diagnostics_v1\":true,\"snapshot_release_v1\":true,\"journal_batch_signature_v1\":true,\"ack_preserves_ready_v1\":true,\"maintenance_diagnostics\":true,\"admin_v1\":true,\"unlock_v4\":" KEYVALET_ACTUATION_CAPABLE_JSON ",\"actuation_capable\":" KEYVALET_ACTUATION_CAPABLE_JSON "}}",
         type,keyvalet_tls_device_uid(),esp_app_get_description()->version,s_state.boot_id,c?c->session_id:"");
     xSemaphoreGive(s_lock);return n;
 }

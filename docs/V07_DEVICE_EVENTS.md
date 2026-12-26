@@ -181,6 +181,10 @@ The request still requires epoch, from_sequence, limit1..8, request_id and
 protocol_version2. Reads are non-destructive, expose full UID/epoch, next/more,
 retained/highest sequence and explicit gaps. Live notifications remain READY-
 only. ACK_JOURNAL_V2 remains separately signed ADMIN; reads grant no ACK/mutation.
+Dev5 adds [device-signed batch evidence](PROTOCOL.md#signed-journal-batches-and-ready-preserving-ack)
+for the exact retained records and reported gaps. Live events remain hints.
+The signature establishes the device's report at read time. It cannot recover
+overwritten events or prove that a power loss left no uncommitted observations.
 Unbound/corrupt epochs still fail closed. Never ACK before durable host ingestion.
 
 ## Reliability, economics and boundaries

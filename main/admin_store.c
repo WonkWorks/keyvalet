@@ -4,10 +4,12 @@
 #include "hardware_io.h"
 #include "mbedtls/sha256.h"
 #include <stdio.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 static nvs_handle_t s_nvs;
-static bool s_healthy,s_initialized;
+static atomic_bool s_healthy;
+static bool s_initialized;
 static keyvalet_admin_log_t s_latest;
 static uint8_t s_ids[KEYVALET_ADMIN_LOG_SLOTS][16];
 static bool any(const uint8_t *p,size_t n){while(n--)if(*p++)return true;return false;}

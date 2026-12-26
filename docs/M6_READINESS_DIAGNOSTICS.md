@@ -117,7 +117,9 @@ Per-browser leases are independent. Disconnect clears that browser and its
 snapshot slots. Wi-Fi loss and listener stop/restart revoke all challenges,
 leases and snapshots. Reboot loses all RAM state. Every operation and LED poll
 rechecks current policy/authority/lifecycle generation and health. Changes revoke
-leases; future mutation integrations must also call the explicit revoke hook.
+leases. Dev5 [journal ACK](PROTOCOL.md#signed-journal-batches-and-ready-preserving-ack)
+preserves existing leases on healthy success. It changes no lifecycle generation,
+READY context or expiration. Uncertainty and security failures still revoke.
 Expiry/disablement/security failure cannot be hidden by raw client count.
 
 The physical LED is steady on only with Wi-Fi and at least one currently READY

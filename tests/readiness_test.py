@@ -51,6 +51,8 @@ with tempfile.TemporaryDirectory(prefix='keyvalet-readiness-') as directory:
         reset()
         identity=json.loads(f.fixture_identity(10));check(identity['connection_state']=='CONNECTED_UNVERIFIED')
         check(identity['capabilities']['snapshot_release_v1'] is True)
+        check(identity['capabilities']['journal_batch_signature_v1'] is True)
+        check(identity['capabilities']['ack_preserves_ready_v1'] is True)
         check('trust' not in identity and 'network' not in identity and 'tls' not in identity)
         check(f.fixture_count()==0 and f.fixture_led(0)==0)
         # The LED poll does fresh OTA reads only after the durable journal gate.

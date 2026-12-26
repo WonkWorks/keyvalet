@@ -1,5 +1,21 @@
 # Project Status
 
+## v0.8.0-dev5 journal synchronization
+
+The [wire contract](PROTOCOL.md#signed-journal-batches-and-ready-preserving-ack)
+adds commissioned TLS signatures to journal batches and preserves READY after
+successful healthy ACK. Both roles retain the dev4 receipt and diagnostic
+limits. [OTA prerequisites](V07_DUAL_IMAGE_OTA.md#green-v080-dev4-to-v080-dev5)
+cover the accepted dev4 baseline. Automatic synchronization requires backend
+signature verification and durable head checks before ACK.
+
+Offline fixtures exercise actual P-256 signing, independent OpenSSL verification,
+tampering, repeated reads, explicit gaps, reboot and failure handling. The ADMIN
+fixture tests two READY sessions, an active opening allowance, lost receipt
+signing and cursor commit/readback failures. Physical acceptance still requires
+measuring signing latency and heap/stack margin with concurrent READY renewals,
+checking uninterrupted custody and verifying the stored evidence and ACK.
+
 ## v0.8.0-dev4 snapshot contention correction — December 26, 2026
 
 See the [verified release record](V07_DEVELOPMENT_RELEASE.md#v080-dev4-snapshot-contention)

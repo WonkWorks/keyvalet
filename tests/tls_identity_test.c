@@ -7,6 +7,56 @@
 #include <sys/random.h>
 #include "../main/tls_identity.c"
 #include "../main/tls_usb.c"
+#include <inttypes.h>
+#include "journal_sync_contract.h"
+#include "protocol_json.h"
+
+/* Real WSS serializer, commissioned TLS signer and public-key verification.
+ * Model only the locked read result and the outgoing transport. */
+typedef struct { char *reply; } httpd_req_t;
+static esp_err_t ws_send_json(httpd_req_t *request, cJSON *response)
+{
+    request->reply = cJSON_PrintUnformatted(response);
+    return request->reply ? ESP_OK : ESP_FAIL;
+}
+static esp_err_t ws_result(httpd_req_t *req,const char *id,bool accepted,const char *code)
+{
+    (void)req; (void)id; (void)accepted; (void)code;
+    return ESP_FAIL;
+}
+esp_err_t keyvalet_journal_read_epoch(const uint8_t epoch[16], uint64_t from,
+    keyvalet_journal_record_t *records, size_t limit, size_t *count, uint64_t *next,
+    bool *more, uint64_t *start, uint64_t *end, keyvalet_journal_stats_t *snapshot)
+{
+    uint64_t first = UINT64_C(9007199254740993);
+    *snapshot = (keyvalet_journal_stats_t){.history_healthy=true, .health=KEYVALET_JOURNAL_HEALTHY,
+        .oldest_sequence=first, .latest_sequence=first+7, .produced_sequence=first+7};
+    memset(snapshot->history.epoch, 0x12, 16);
+    if(memcmp(epoch,snapshot->history.epoch,16) || !from) return ESP_ERR_INVALID_STATE;
+    *count=0; *start=*end=0; *next=from;
+    if(from<first){
+        *start=from; *end=first-1; *next=first;
+    }else{
+        while(*count<limit && *next<=snapshot->latest_sequence){
+            records[*count]=(keyvalet_journal_record_t){.sequence=(*next)++, .type=KEYVALET_EVENT_SENSOR_OPEN,
+                .uptime_ms=UINT64_MAX-*count, .detail=UINT32_MAX, .metadata={0xab,0xff},
+                .flags=*count ? 9 : 8, .wall_time_s=1800000000};
+            ++*count;
+        }
+    }
+    *more=*next<=snapshot->produced_sequence;
+    return ESP_OK;
+}
+#include "batch_handler.h"
+const char *test_batch(const char *text)
+{
+    static httpd_req_t request;
+    cJSON_free(request.reply); request.reply=NULL;
+    cJSON *root=keyvalet_protocol_parse(text,strlen(text));
+    if(root)handle_journal_get(&request,root);
+    cJSON_Delete(root);
+    return request.reply;
+}
 
 typedef struct { bool present; size_t length; uint8_t bytes[8192]; } cell_t;
 static cell_t durable[3], pending[3];

@@ -127,17 +127,40 @@ esp_err_t keyvalet_tls_identity_init(void)
 }
 
 const char *keyvalet_tls_device_uid(void) { return s_device_uid; }
-esp_err_t keyvalet_tls_state_receipt(const char *nonce,const char *operation,const char *snapshot,const uint8_t expected_spki[32],char signature[129]){
+static esp_err_t sign_active(const char *nonce, const char *operation, const char *snapshot,
+    const uint8_t expected_spki[32], const keyvalet_journal_batch_t *batch, char signature[129])
+{
     /* Same RF-entropy prerequisite as existing commissioned TLS generation.
      * No key generation, export, candidate selection or persistent writes. */
     keyvalet_network_status_t network;
-    if(!s_lock||!expected_spki||keyvalet_network_status_get(&network)!=ESP_OK||!network.connected)return ESP_ERR_INVALID_STATE;
+    if(!s_lock||keyvalet_network_status_get(&network)!=ESP_OK||!network.connected)return ESP_ERR_INVALID_STATE;
     keyvalet_tls_credentials_t *record=calloc(1,sizeof(*record));if(!record)return ESP_ERR_NO_MEM;
     xSemaphoreTake(s_lock,portMAX_DELAY);
     esp_err_t e=s_active<0||!s_status.available?ESP_ERR_INVALID_STATE:read_slot(s_active,record);
-    if(e==ESP_OK){uint8_t spki[32],leaf[32],chain[32];e=keyvalet_tls_fingerprints(record->chain,record->chain_length,spki,leaf,chain);if(e==ESP_OK&&memcmp(spki,expected_spki,32))e=ESP_ERR_INVALID_STATE;}
-    if(e==ESP_OK)e=keyvalet_tls_material_receipt(record->key,record->key_length,s_device_uid,nonce,operation,snapshot,signature);
+    if(e==ESP_OK && batch){
+        int64_t now;
+        if(!s_status.active || record->generation != s_status.generation ||
+           !keyvalet_time_get_utc(&now) || now < s_status.not_before || now >= s_status.not_after)
+            e=ESP_ERR_INVALID_STATE;
+        else e=keyvalet_tls_material_journal_batch(record->key,record->key_length,s_device_uid,batch,signature);
+    }else if(e==ESP_OK){
+        uint8_t spki[32],leaf[32],chain[32];
+        e=keyvalet_tls_fingerprints(record->chain,record->chain_length,spki,leaf,chain);
+        if(e==ESP_OK&&memcmp(spki,expected_spki,32))e=ESP_ERR_INVALID_STATE;
+        if(e==ESP_OK)e=keyvalet_tls_material_receipt(record->key,record->key_length,s_device_uid,nonce,operation,snapshot,signature);
+    }
     xSemaphoreGive(s_lock);keyvalet_tls_credentials_free(record);return e;
+}
+
+esp_err_t keyvalet_tls_state_receipt(const char *nonce,const char *operation,const char *snapshot,const uint8_t expected_spki[32],char signature[129]){
+    if(!expected_spki)return ESP_ERR_INVALID_STATE;
+    return sign_active(nonce,operation,snapshot,expected_spki,NULL,signature);
+}
+
+esp_err_t keyvalet_tls_journal_batch(const keyvalet_journal_batch_t *batch, char signature[129])
+{
+    if(!batch)return ESP_ERR_INVALID_ARG;
+    return sign_active(NULL,NULL,NULL,NULL,batch,signature);
 }
 
 esp_err_t keyvalet_tls_public_status_get(keyvalet_tls_public_status_t *out)

@@ -125,7 +125,10 @@ produced history, and durably commits/readbacks before success. Duplicate cursor
 is idempotent only after fresh operation authorization. ACK-V1 remains available
 only in non-foundation M5/internal regression builds; M6 explicitly denies V1
 writes and never reinterprets a V1 signature. Delivery is not durable ingestion:
-TowneCore P2D4 must save records or explicit gap evidence before requesting ACK.
+TowneCore must save records or explicit gap evidence before requesting ACK.
+For dev5, [verify the signed batch](PROTOCOL.md#signed-journal-batches-and-ready-preserving-ack)
+before saving it. The history key, record format, retention and ACK payload
+remain unchanged.
 
 ## Capture loss and durability limits
 

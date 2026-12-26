@@ -1,10 +1,12 @@
 #include "tls_material.h"
 
 #include <ctype.h>
+#include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
 #include "esp_random.h"
+#include "journal_sync_contract.h"
 #include "mbedtls/asn1write.h"
 #include "mbedtls/ecp.h"
 #include "mbedtls/oid.h"
@@ -103,18 +105,84 @@ static int parse_key(mbedtls_pk_context *pk, const uint8_t *key, size_t length)
     return result;
 }
 static bool receipt_hex(const char *s,size_t n){if(!s||strlen(s)!=n)return false;for(size_t i=0;i<n;i++)if(!((s[i]>='0'&&s[i]<='9')||(s[i]>='a'&&s[i]<='f')))return false;return true;}
-esp_err_t keyvalet_tls_material_receipt(const uint8_t *key,size_t length,const char *uid,const char *nonce,const char *operation,const char *snapshot,char signature[129]){
-    if(!uid||strlen(uid)!=21||strncmp(uid,"keyvalet-",9)||!receipt_hex(uid+9,12)||!receipt_hex(nonce,64)||!receipt_hex(operation,32)||!receipt_hex(snapshot,64)||!signature)return ESP_ERR_INVALID_ARG;
-    char message[256];int n=snprintf(message,sizeof(message),"KEYVALET-STATE-RECEIPT-V1\n%s\n%s\n%s\n%s\n",uid,nonce,operation,snapshot);
-    if(n<=0||(size_t)n>=sizeof(message))return ESP_ERR_INVALID_SIZE;
-    mbedtls_pk_context pk;mbedtls_pk_init(&pk);mbedtls_mpi r,s;mbedtls_mpi_init(&r);mbedtls_mpi_init(&s);uint8_t digest[32],raw[64];
+static esp_err_t sign_digest(const uint8_t *key, size_t length, const uint8_t digest[32], char signature[129])
+{
+    mbedtls_pk_context pk;mbedtls_pk_init(&pk);mbedtls_mpi r,s;mbedtls_mpi_init(&r);mbedtls_mpi_init(&s);uint8_t raw[64];
     int result=parse_key(&pk,key,length);
-    if(!result)result=mbedtls_sha256((const uint8_t*)message,(size_t)n,digest,0);
     if(!result){mbedtls_ecp_keypair *ec=mbedtls_pk_ec(pk);result=mbedtls_ecdsa_sign(&ec->MBEDTLS_PRIVATE(grp),&r,&s,&ec->MBEDTLS_PRIVATE(d),digest,32,random_bytes,NULL);}
     if(!result)result=mbedtls_mpi_write_binary(&r,raw,32);
     if(!result)result=mbedtls_mpi_write_binary(&s,raw+32,32);
     if(!result){const char *d="0123456789abcdef";for(unsigned i=0;i<64;i++){signature[i*2]=d[raw[i]>>4];signature[i*2+1]=d[raw[i]&15];}signature[128]=0;}
     mbedtls_platform_zeroize(raw,sizeof(raw));mbedtls_mpi_free(&r);mbedtls_mpi_free(&s);mbedtls_pk_free(&pk);return result?ESP_FAIL:ESP_OK;
+}
+
+esp_err_t keyvalet_tls_material_receipt(const uint8_t *key,size_t length,const char *uid,const char *nonce,const char *operation,const char *snapshot,char signature[129]){
+    if(!uid||strlen(uid)!=21||strncmp(uid,"keyvalet-",9)||!receipt_hex(uid+9,12)||!receipt_hex(nonce,64)||!receipt_hex(operation,32)||!receipt_hex(snapshot,64)||!signature)return ESP_ERR_INVALID_ARG;
+    char message[256];int n=snprintf(message,sizeof(message),"KEYVALET-STATE-RECEIPT-V1\n%s\n%s\n%s\n%s\n",uid,nonce,operation,snapshot);
+    if(n<=0||(size_t)n>=sizeof(message))return ESP_ERR_INVALID_SIZE;
+    uint8_t digest[32];
+    if(mbedtls_sha256((const uint8_t*)message,(size_t)n,digest,0))return ESP_FAIL;
+    return sign_digest(key,length,digest,signature);
+}
+
+static void batch_hex(const uint8_t *bytes, size_t count, char *out)
+{
+    static const char digits[] = "0123456789abcdef";
+    for (size_t i = 0; i < count; ++i) {
+        out[2*i] = digits[bytes[i] >> 4];
+        out[2*i+1] = digits[bytes[i] & 15];
+    }
+    out[2*count] = 0;
+}
+
+esp_err_t keyvalet_tls_material_journal_batch(const uint8_t *key, size_t length,
+    const char *uid, const keyvalet_journal_batch_t *batch, char signature[129])
+{
+    if (!uid || strlen(uid) != 21 || strncmp(uid, "keyvalet-", 9) || !receipt_hex(uid+9, 12) ||
+        !batch || !batch->snapshot || !batch->records || !signature ||
+        !receipt_hex(batch->request_id, 32) || !batch->from || !batch->limit ||
+        batch->limit > KEYVALET_JOURNAL_SYNC_MAX_BATCH || batch->count > batch->limit)
+        return ESP_ERR_INVALID_ARG;
+    const keyvalet_journal_stats_t *s = batch->snapshot;
+    if (!s->history_healthy || !keyvalet_history_bound(&s->history) ||
+        s->health == KEYVALET_JOURNAL_UNAVAILABLE || batch->from > s->produced_sequence + 1)
+        return ESP_ERR_INVALID_STATE;
+
+    /* One bounded line buffer, independent of batch size. Hash the same
+     * captured values as the wire encoder, never a browser JSON object. */
+    char line[352], epoch[33];
+    batch_hex(s->history.epoch, 16, epoch);
+    int n = snprintf(line, sizeof(line),
+        "KEYVALET-JOURNAL-BATCH-V1\n%s\n%s\n%s\n"
+        "%" PRIu64 " %u %" PRIu64 " %u %u\n"
+        "%" PRIu64 " %" PRIu64 " %" PRIu64 "\n"
+        "%u %" PRIu64 " %" PRIu64 "\n",
+        uid, epoch, batch->request_id, batch->from, batch->limit, batch->next,
+        (unsigned)batch->count, (unsigned)batch->more, s->oldest_sequence,
+        s->latest_sequence, s->produced_sequence, (unsigned)(batch->gap_start != 0),
+        batch->gap_start, batch->gap_end);
+    if (n <= 0 || (size_t)n >= sizeof(line)) return ESP_ERR_INVALID_SIZE;
+    mbedtls_sha256_context hash;
+    mbedtls_sha256_init(&hash);
+    int error = mbedtls_sha256_starts(&hash, 0);
+    if (!error) error = mbedtls_sha256_update(&hash, (const uint8_t *)line, (size_t)n);
+    for (size_t i = 0; !error && i < batch->count; ++i) {
+        const keyvalet_journal_record_t *r = &batch->records[i];
+        char metadata[25], utc[24] = "null";
+        batch_hex(r->metadata, sizeof(r->metadata), metadata);
+        if (r->flags & KEYVALET_EVENT_FLAG_WALL_TIME_VALID)
+            snprintf(utc, sizeof(utc), "%" PRId64, r->wall_time_s);
+        n = snprintf(line, sizeof(line), "%" PRIu64 " %u %u %s %" PRIu64 " %s %u %" PRIu32 " %s\n",
+            r->sequence, KEYVALET_EVENT_SCHEMA_VERSION, (unsigned)r->type,
+            keyvalet_event_type_name(r->type), r->uptime_ms, utc, (unsigned)r->flags,
+            r->detail, metadata);
+        if (n <= 0 || (size_t)n >= sizeof(line)) error = -1;
+        else error = mbedtls_sha256_update(&hash, (const uint8_t *)line, (size_t)n);
+    }
+    uint8_t digest[32];
+    if (!error) error = mbedtls_sha256_finish(&hash, digest);
+    mbedtls_sha256_free(&hash);
+    return error ? ESP_FAIL : sign_digest(key, length, digest, signature);
 }
 
 esp_err_t keyvalet_tls_key_generate(uint8_t key[KEYVALET_TLS_KEY_MAX], size_t *length)

@@ -26,6 +26,7 @@
 #include "mbedtls/sha256.h"
 #include "sdkconfig.h"
 #include <inttypes.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -35,7 +36,11 @@ typedef struct {
 } admin_client_t;
 static SemaphoreHandle_t s_lock;
 static admin_client_t s_clients[5]; /* four WSS connections plus protected USB */
-static bool s_blocked;
+static atomic_bool s_blocked;
+bool keyvalet_admin_service_operational_safe(void)
+{
+    return !s_blocked && keyvalet_admin_store_healthy();
+}
 static keyvalet_admin_log_t s_work;
 /* The ADMIN mutex covers admission, execution and publication. A reserved
  * receipt has a session but no readable bytes until signing completes. */
@@ -321,7 +326,10 @@ static int handle(int fd,const char *json,size_t length,const char *boot,const c
     if(!keyvalet_maintenance_action_allowed(c->action)){code="MAINTENANCE_BUSY";goto rejected;}
     if(!enable_prerequisites(c)){code="ENABLE_PREREQUISITES_REQUIRED";goto rejected;}
     if(!state_hash(c->action,s_work.before)||!target_hash(c,opid,s_work.target)){code="INVALID_TARGET";goto rejected;}
-    s_work.outcome=KV_ADMIN_PENDING;if(keyvalet_admin_store_save(&s_work,true)!=ESP_OK){code="DURABLE_INTENT_REJECTED";goto rejected;}s_blocked=true;
+    s_work.outcome=KV_ADMIN_PENDING;if(keyvalet_admin_store_save(&s_work,true)!=ESP_OK){code="DURABLE_INTENT_REJECTED";goto rejected;}
+    /* The ADMIN mutex serializes ACK, including intent and receipt. A healthy
+     * cursor advance changes no READY generation or cabinet authorization. */
+    if(c->action!=KV_ADMIN_ACK)s_blocked=true;
     /* Reconstruct canonical proof after validation without reusing the challenge. */
     keyvalet_admin_challenge_t checked=*c;checked.live=true;char canonical[1024],checked_id[33];
     code=keyvalet_admin_proof(&checked,r,&lc,now,utc,checked_id,canonical);
@@ -337,10 +345,16 @@ static int handle(int fd,const char *json,size_t length,const char *boot,const c
         if(!sign_result(&s_work,boot)){code="RECONCILIATION_REQUIRED";goto rejected;}
         n=result(out,size,request,opid,true,"ACTIVATION_PENDING",&s_work);goto done;
     }
-    keyvalet_readiness_service_revoke();(void)keyvalet_status_led_set_automatic(keyvalet_hardware_profile(),false);
     uint8_t actual[32];bool known=state_hash(c->action,actual);
     s_work.outcome=e==ESP_OK&&known&&!memcmp(actual,s_work.target,32)?KV_ADMIN_APPLIED:known&&!memcmp(actual,s_work.before,32)?KV_ADMIN_REJECTED:KV_ADMIN_UNCERTAIN;
-    if(!sign_result(&s_work,boot)||keyvalet_admin_store_save(&s_work,false)!=ESP_OK){code="RECONCILIATION_REQUIRED";goto rejected;}
+    if(c->action!=KV_ADMIN_ACK || s_work.outcome!=KV_ADMIN_APPLIED ||
+       !keyvalet_admin_store_healthy() || !keyvalet_security_is_available()){
+        s_blocked=true;
+        keyvalet_readiness_service_revoke();(void)keyvalet_status_led_set_automatic(keyvalet_hardware_profile(),false);
+    }
+    if(!sign_result(&s_work,boot)||keyvalet_admin_store_save(&s_work,false)!=ESP_OK){
+        s_blocked=true;code="RECONCILIATION_REQUIRED";goto rejected;
+    }
     s_blocked=s_work.outcome==KV_ADMIN_UNCERTAIN;
     /* Preserve the synchronous applied marker. Its legacy prefix is not a
      * join key; ADMIN_OUTCOME adds complete public operation provenance. */

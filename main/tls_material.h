@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "esp_err.h"
+#include "journal.h"
 
 #define KEYVALET_TLS_HOST_MAX 253U
 #define KEYVALET_TLS_ORIGIN_MAX 192U
@@ -27,3 +28,5 @@ esp_err_t keyvalet_tls_fingerprints(const char *chain, size_t length,
 esp_err_t keyvalet_tls_material_receipt(const uint8_t *key,size_t length,
     const char *uid,const char *nonce,const char *operation_id,const char *snapshot_sha256,
     char signature_hex[129]);
+esp_err_t keyvalet_tls_material_journal_batch(const uint8_t *key, size_t length,
+    const char *uid, const keyvalet_journal_batch_t *batch, char signature_hex[129]);

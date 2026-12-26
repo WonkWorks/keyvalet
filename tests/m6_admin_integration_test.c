@@ -43,7 +43,7 @@
 #include "mbedtls/sha256.h"
 #include "mbedtls/base64.h"
 typedef struct {char space[64],key[20];size_t size;uint8_t bytes[8192];} cell_t;
-static struct {cell_t cells[220];uint8_t flash[8192],saved_payload[152],apps[2][8192];unsigned writes,running,boot;keyvalet_tls_public_status_t tls_model;unsigned states[2],dual_sequence;uint8_t dual_normal[1024],dual_recovery[1024],dual_normal_manifest[384],dual_recovery_manifest[384],dual_metadata[200],dual_baseline_trust[512],dual_baseline_settings[48],dual_baseline_tls[sizeof(keyvalet_tls_public_status_t)],dual_baseline_journal[8192];} *disk;
+static struct {uint64_t ack_target;cell_t cells[220];uint8_t flash[8192],saved_payload[152],apps[2][8192];unsigned writes,running,boot;keyvalet_tls_public_status_t tls_model;unsigned states[2],dual_sequence;uint8_t dual_normal[1024],dual_recovery[1024],dual_normal_manifest[384],dual_recovery_manifest[384],dual_metadata[200],dual_baseline_trust[512],dual_baseline_settings[48],dual_baseline_tls[sizeof(keyvalet_tls_public_status_t)],dual_baseline_journal[8192];} *disk;
 static const char *dual_step;
 static bool initial_unhealthy;
 static unsigned cut_commit;
@@ -83,6 +83,7 @@ static esp_ota_img_states_t ota_state=ESP_OTA_IMG_VALID;
 static const keyvalet_hardware_profile_t profile={.name="host-only",.lock_gpio={10,3},.sensor_gpio={6,7,18,19},.status_led_gpio=4,.button_gpio=2,.solenoid_active_high=true,.solenoid_pulse_ms=350,.lock_recovery_ms=2000,.input_debounce_ms=30,.button_pairing_hold_ms=5000,.button_restart_hold_ms=10000};
 #define CHECK(x) do{if(!(x)){fprintf(stderr,"check failed at %s:%d: %s\n",__FILE__,__LINE__,#x);abort();}checks++;}while(0)
 static bool fail_receipt_id;
+static bool check_ack_ready;
 void esp_fill_random(void *out,size_t n){
     if(fail_receipt_id && n==16){memset(out,0,n);return;}
     assert(getrandom(out,n,0)==(ssize_t)n);
@@ -159,6 +160,10 @@ void nvs_close(nvs_handle_t h){(void)h;}
 esp_err_t nvs_get_blob(nvs_handle_t h,const char *key,void *p,size_t *n){cell_t *c=find(namespaces[h],key,false);if(!c)return ESP_ERR_NVS_NOT_FOUND;size_t cap=*n;*n=c->size;if(!p)return ESP_OK;if(cap<c->size)return ESP_ERR_NVS_INVALID_LENGTH;memcpy(p,c->bytes,c->size);if(fault_mode==3&&fault_key&&!strcmp(fault_key,key))((uint8_t*)p)[0]^=1;return ESP_OK;}
 esp_err_t nvs_set_blob(nvs_handle_t h,const char *key,const void *p,size_t n){assert(!gpio[10]&&!gpio[3]&&n<=8192);memset(&pending,0,sizeof(pending));strcpy(pending.space,namespaces[h]);strcpy(pending.key,key);pending.size=n;memcpy(pending.bytes,p,n);return ESP_OK;}
 esp_err_t nvs_commit(nvs_handle_t h){(void)h;bool fault=fault_key&&!strcmp(pending.key,fault_key);if(fault)fault_hits++;if(fault&&(fault_mode==1||(fault_mode==4&&fault_hits==2)))return ESP_FAIL;
+    if(check_ack_ready && pending.key[0]=='a'){
+        /* Check the lock-free READY gate while ADMIN and flash locks are held. */
+        CHECK(keyvalet_admin_service_operational_safe());
+    }
     const char *key=getenv("KEYVALET_DUAL_COMMIT_KEY");bool cut=dual_step&&key&&!strcmp(key,pending.key)&&++cut_commit==(unsigned)atoi(getenv("KEYVALET_DUAL_COMMIT_N")?getenv("KEYVALET_DUAL_COMMIT_N"):"1");
     if(cut)dual_cut("before-commit");
     seed(pending.space,pending.key,pending.bytes,pending.size);disk->writes++;
@@ -423,6 +428,7 @@ static void binding_witness(void){
 #include "../main/device_controller.c"
 static void inject_pending_input(void){sensor_observed(1,true,false,s_input_generation);}
 #include "operational_ws_handler.h"
+static void maintenance_ready(void);
 #include "operational_cases.h"
 #include "m6_maintenance_cases.h"
 static cJSON *diagnostic(int fd,const char *type,const char *id)
@@ -530,6 +536,11 @@ int main(void){dual_step=getenv("KEYVALET_DUAL_STEP");int fd=-1;if(dual_step){fd
     }
 #endif
     fresh();child(snapshot_contention);
+#ifndef CONFIG_KEYVALET_RECOVERY_ONLY
+    for(ack_failure=1;ack_failure<=4;++ack_failure){
+        fresh();child(ack_failure_attempt);child(ack_failure_reboot);
+    }
+#endif
     fresh();child(acceptance);fresh();child(security_matrix);fresh();child(physical_recovery);fresh();child(binding_witness);
     fresh();child(post_deauthorization_lost_receipt);fresh();child(post_deauthorization_missing_receipt);
     fresh();child(post_deauthorization_enrolled);fresh();child(post_deauthorization_uncertain);

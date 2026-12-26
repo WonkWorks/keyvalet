@@ -35,6 +35,18 @@ typedef struct {
     bool history_healthy, loss_durable;
 } keyvalet_journal_stats_t;
 
+/* One immutable read result. The records and boundaries share the same
+ * journal lock acquisition. Their lifetime ends after signing and encoding. */
+typedef struct {
+    const char *request_id;
+    uint64_t from, next, gap_start, gap_end;
+    unsigned limit;
+    size_t count;
+    bool more;
+    const keyvalet_journal_stats_t *snapshot;
+    const keyvalet_journal_record_t *records;
+} keyvalet_journal_batch_t;
+
 typedef void (*keyvalet_journal_commit_listener_t)(
     const keyvalet_journal_record_t *record, void *context);
 

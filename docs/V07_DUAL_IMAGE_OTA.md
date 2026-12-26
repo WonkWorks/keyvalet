@@ -1,5 +1,29 @@
 # Dual-image OTA contract
 
+## Green v0.8.0-dev4 to v0.8.0-dev5
+
+TowneCore checkpoint `5c13ea6` records a completed dev4 pair, generation 4
+and a synchronized journal through 910. Obtain fresh signed state before
+any update. Require the exact approved completed source pair, healthy Normal,
+no pending operation and a verified baseline. Retain the historical panic
+and unsigned batch provenance. Dev5 preserves reader 3, maintenance format 2,
+roles, storage and the consecutive-pair transition. No retirement or
+recommissioning is required.
+
+Approve the exact dev5 release in the catalog and admit its Normal source
+and build in the operational allowlist with snapshot release enabled.
+Qualify the client against the retained dev4 phase-3 record. Use the existing
+signed disable, Recovery entry, Normal staging and trial, pair begin,
+Recovery staging and trial, return to Normal and signed pair completion.
+Verify each boot, SDK VALID and the final signed pair. Reconcile interruption
+before any further action. Compare commissioning, TLS, channels, policy,
+journal epoch and ACK to the baseline before a separate signed enable.
+
+Enable automatic sync only after backend verification of [signed batches
+and non-disruptive ACK](PROTOCOL.md#signed-journal-batches-and-ready-preserving-ack)
+is deployed and qualified. Retain existing policy and capability checks.
+The dev4 historical panic remains a separate physical qualification item.
+
 ## Green v0.8.0-dev3 to v0.8.0-dev4
 
 The [dev4 release](V07_DEVELOPMENT_RELEASE.md#v080-dev4-snapshot-contention)
